@@ -78,7 +78,7 @@ def test_outbox_failure_schedules_retry_without_exposing_payload() -> None:
         assert item.status == "PENDING"
         assert item.attempts == 1
         assert item.last_error == "RuntimeError"
-        assert item.available_at >= created + timedelta(seconds=29)
+        assert item.available_at.replace(tzinfo=UTC) >= created + timedelta(seconds=29)
         assert item.encrypted_payload
     finally:
         db.close()
