@@ -4,6 +4,7 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 
+
 def test_registration_fails_closed_without_sms_provider() -> None:
     response = TestClient(app).post(
         "/api/v1/auth/register",
