@@ -40,7 +40,7 @@ def hash_otp(
     pepper: str,
 ) -> str:
     """Create a keyed OTP digest suitable for storage instead of the raw code."""
-    if len(pepper.encode("utf-8")) < 32:
+    if len(pepper.encode()) < 32:
         raise ValueError("OTP pepper must contain at least 32 bytes")
     if len(code) != 6 or not code.isascii() or not code.isdigit():
         raise ValueError("OTP must be a six-digit code")
