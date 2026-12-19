@@ -18,6 +18,8 @@ dependencies = [
   "geoalchemy2>=0.15,<1.0",
   "redis>=5.0,<7.0",
   "httpx>=0.27,<1.0",
+  "phonenumbers>=8.13,<9.0",
+  "argon2-cffi>=23.1,<26.0",
 ]
 
 [project.optional-dependencies]
@@ -38,3 +40,4 @@ target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP"]
+ignore = ["E501"]
