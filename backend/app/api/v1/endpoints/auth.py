@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.redis import get_redis_client
+import redis
 from app.modules.identity.dependencies import _bearer, get_current_user, get_token_service
 from app.modules.identity.models import User, UserSession
 from app.modules.identity.otp import (
@@ -48,7 +49,7 @@ def _phone_or_422(value: str) -> str:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-def _issue_code(db: Session, phone: str, purpose: str, redis_client) -> None:
+def _issue_code(db: Session, phone: str, purpose: str, redis_client: redis.Redis) -> None:
     settings = get_settings()
     if not settings.otp_pepper or not settings.notification_encryption_key:
         raise HTTPException(
@@ -77,7 +78,7 @@ def _issue_code(db: Session, phone: str, purpose: str, redis_client) -> None:
 def register(
     payload: RegisterRequest,
     db: Session = Depends(get_db),
-    redis_client=Depends(get_redis_client),
+    redis_client: redis.Redis = Depends(get_redis_client),
 ) -> MessageResponse:
     phone = _phone_or_422(payload.phone)
     email = payload.email
@@ -203,7 +204,7 @@ def logout(
 def request_password_reset(
     payload: PasswordResetRequest,
     db: Session = Depends(get_db),
-    sender: SmsSender = Depends(get_sms_sender),
+    redis_client: redis.Redis = Depends(get_redis_client),
 ) -> MessageResponse:
     phone = _phone_or_422(payload.phone)
     user = db.scalar(select(User).where(User.phone_e164 == phone, User.status == "ACTIVE"))
