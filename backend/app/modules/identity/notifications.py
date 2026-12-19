@@ -1,13 +1,13 @@
 """Encrypted transactional notification outbox and SMS worker."""
 
 from datetime import UTC, datetime, timedelta
+from typing import Protocol
 from uuid import UUID
 
 from cryptography.fernet import Fernet, InvalidToken
 from sqlalchemy import Index, String, Text, func
 from sqlalchemy.orm import Mapped, Session, mapped_column
 from sqlalchemy.types import DateTime, Integer, Uuid
-from typing import Protocol
 
 from app.core.database import Base
 
