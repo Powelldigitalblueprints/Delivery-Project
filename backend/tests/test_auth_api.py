@@ -15,7 +15,7 @@ def test_registration_fails_closed_without_sms_provider() -> None:
 
 
 def test_authentication_routes_are_registered() -> None:
-    paths = {route.path for route in app.routes}
+    paths = set(app.openapi()["paths"])
     assert "/api/v1/auth/register" in paths
     assert "/api/v1/auth/verify-phone" in paths
     assert "/api/v1/auth/login" in paths
