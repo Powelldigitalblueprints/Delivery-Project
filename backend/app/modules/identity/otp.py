@@ -57,7 +57,7 @@ def _reserve_rate_limit(
     cooldown_seconds: int,
     hourly_limit: int,
 ) -> None:
-    identity = sha256(f"{destination}|{purpose}".encode("utf-8")).hexdigest()
+    identity = sha256(f"{destination}|{purpose}".encode()).hexdigest()
     key = f"otp:issuance:{identity}"
     try:
         result = redis_client.eval(
