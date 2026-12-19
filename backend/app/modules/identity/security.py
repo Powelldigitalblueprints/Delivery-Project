@@ -44,7 +44,7 @@ def hash_otp(
         raise ValueError("OTP pepper must contain at least 32 bytes")
     if len(code) != 6 or not code.isascii() or not code.isdigit():
         raise ValueError("OTP must be a six-digit code")
-    message = f"{purpose}:{destination}:{code}".encode("utf-8")
+    message = f"{purpose}:{destination}:{code}".encode()
     return hmac.new(pepper.encode("utf-8"), message, hashlib.sha256).hexdigest()
 
 
