@@ -47,6 +47,8 @@ class Settings(BaseSettings):
     @field_validator("otp_pepper")
     @classmethod
     def validate_otp_pepper(cls, value: str | None) -> str | None:
+        if value == "":
+            return None
         if value is not None and len(value.encode("utf-8")) < 32:
             raise ValueError("OTP_PEPPER must contain at least 32 bytes")
         return value
