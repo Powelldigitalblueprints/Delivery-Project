@@ -19,6 +19,7 @@ class Settings(BaseSettings):
     access_token_minutes: int = 15
     refresh_token_days: int = 30
     otp_pepper: str | None = None
+    notification_encryption_key: str | None = None
     otp_ttl_seconds: int = 300
     otp_cooldown_seconds: int = 60
     otp_hourly_limit: int = 5
@@ -51,6 +52,19 @@ class Settings(BaseSettings):
             return None
         if value is not None and len(value.encode("utf-8")) < 32:
             raise ValueError("OTP_PEPPER must contain at least 32 bytes")
+        return value
+
+    @field_validator("notification_encryption_key")
+    @classmethod
+    def validate_notification_encryption_key(cls, value: str | None) -> str | None:
+        if value == "":
+            return None
+        if value is not None:
+            from cryptography.fernet import Fernet
+            try:
+                Fernet(value.encode("ascii"))
+            except (ValueError, TypeError, UnicodeEncodeError) as exc:
+                raise ValueError("NOTIFICATION_ENCRYPTION_KEY must be a valid Fernet key") from exc
         return value
 
     @field_validator("otp_ttl_seconds", "otp_hourly_limit")
