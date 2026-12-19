@@ -18,6 +18,10 @@ class Settings(BaseSettings):
     jwt_secret_key: str | None = None
     access_token_minutes: int = 15
     refresh_token_days: int = 30
+    otp_pepper: str | None = None
+    otp_ttl_seconds: int = 300
+    otp_cooldown_seconds: int = 60
+    otp_hourly_limit: int = 5
     cors_origins: list[str] = ["http://localhost:3000", "http://localhost:5173"]
     log_level: str = "INFO"
 
@@ -35,6 +39,27 @@ class Settings(BaseSettings):
         allowed = {"development", "test", "staging", "production"}
         if value not in allowed:
             raise ValueError(f"APP_ENV must be one of {sorted(allowed)}")
+        return value
+
+    @field_validator("otp_pepper")
+    @classmethod
+    def validate_otp_pepper(cls, value: str | None) -> str | None:
+        if value is not None and len(value.encode("utf-8")) < 32:
+            raise ValueError("OTP_PEPPER must contain at least 32 bytes")
+        return value
+
+    @field_validator("otp_ttl_seconds", "otp_hourly_limit")
+    @classmethod
+    def validate_positive_otp_setting(cls, value: int) -> int:
+        if value < 1:
+            raise ValueError("OTP settings must be positive")
+        return value
+
+    @field_validator("otp_cooldown_seconds")
+    @classmethod
+    def validate_otp_cooldown(cls, value: int) -> int:
+        if value < 0:
+            raise ValueError("OTP cooldown cannot be negative")
         return value
 
 
