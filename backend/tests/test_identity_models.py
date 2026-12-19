@@ -1,4 +1,12 @@
-from app.modules.identity.models import OtpVerification, Permission, Role, RolePermission, User, UserRole, UserSession
+from app.modules.identity.models import (
+    OtpVerification,
+    Permission,
+    Role,
+    RolePermission,
+    User,
+    UserRole,
+    UserSession,
+)
 
 
 def test_identity_models_are_registered() -> None:
