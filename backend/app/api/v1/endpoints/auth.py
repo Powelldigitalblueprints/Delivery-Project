@@ -10,17 +10,16 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.database import get_db
+from app.core.redis import get_redis_client
 from app.modules.identity.dependencies import _bearer, get_current_user, get_token_service
 from app.modules.identity.models import User, UserSession
 from app.modules.identity.otp import (
-    OtpDeliveryError,
     OtpRateLimitError,
-    SmsSender,
+    OtpRateLimitUnavailable,
     issue_sms_otp,
     verify_sms_otp,
 )
 from app.modules.identity.phone_numbers import InvalidPhoneNumber, normalize_ghana_mobile_number
-from app.modules.identity.providers import get_sms_sender
 from app.modules.identity.schemas import (
     LoginRequest,
     MessageResponse,
@@ -49,9 +48,9 @@ def _phone_or_422(value: str) -> str:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-def _issue_code(db: Session, phone: str, purpose: str, sender: SmsSender) -> None:
+def _issue_code(db: Session, phone: str, purpose: str, redis_client) -> None:
     settings = get_settings()
-    if not settings.otp_pepper:
+    if not settings.otp_pepper or not settings.notification_encryption_key:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="SMS verification is temporarily unavailable",
@@ -62,22 +61,23 @@ def _issue_code(db: Session, phone: str, purpose: str, sender: SmsSender) -> Non
             destination=phone,
             purpose=purpose,
             pepper=settings.otp_pepper,
-            sender=sender,
+            redis_client=redis_client,
+            encryption_key=settings.notification_encryption_key,
             ttl_seconds=settings.otp_ttl_seconds,
             cooldown_seconds=settings.otp_cooldown_seconds,
             hourly_limit=settings.otp_hourly_limit,
         )
     except OtpRateLimitError as exc:
         raise HTTPException(status_code=429, detail=str(exc)) from exc
-    except OtpDeliveryError as exc:
-        raise HTTPException(status_code=503, detail="SMS delivery is temporarily unavailable") from exc
+    except OtpRateLimitUnavailable as exc:
+        raise HTTPException(status_code=503, detail="OTP protection is temporarily unavailable") from exc
 
 
 @router.post("/register", response_model=MessageResponse, status_code=202)
 def register(
     payload: RegisterRequest,
     db: Session = Depends(get_db),
-    sender: SmsSender = Depends(get_sms_sender),
+    redis_client=Depends(get_redis_client),
 ) -> MessageResponse:
     phone = _phone_or_422(payload.phone)
     email = payload.email
@@ -96,7 +96,7 @@ def register(
     db.add(user)
     try:
         db.flush()
-        _issue_code(db, phone, "PHONE_VERIFICATION", sender)
+        _issue_code(db, phone, "PHONE_VERIFICATION", redis_client)
         db.commit()
     except Exception:
         db.rollback()
@@ -209,7 +209,7 @@ def request_password_reset(
     user = db.scalar(select(User).where(User.phone_e164 == phone, User.status == "ACTIVE"))
     if user is not None:
         try:
-            _issue_code(db, phone, "PASSWORD_RESET", sender)
+            _issue_code(db, phone, "PASSWORD_RESET", redis_client)
             db.commit()
         except Exception:
             db.rollback()
