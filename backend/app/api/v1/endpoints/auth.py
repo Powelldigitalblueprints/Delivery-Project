@@ -12,7 +12,6 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.redis import get_redis_client
-import redis
 from app.modules.identity.dependencies import _bearer, get_current_user, get_token_service
 from app.modules.identity.models import User, UserSession
 from app.modules.identity.otp import (
