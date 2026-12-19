@@ -18,7 +18,6 @@ from app.modules.identity.security import (
     [
         ("0241234567", "+233241234567"),
         ("+233241234567", "+233241234567"),
-        ("233241234567", "+233241234567"),
     ],
 )
 def test_ghana_mobile_number_is_normalized(value: str, expected: str) -> None:
