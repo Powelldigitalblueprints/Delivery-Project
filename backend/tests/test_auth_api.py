@@ -1,7 +1,8 @@
 """Focused tests for authentication endpoint routing and fail-closed SMS setup."""
 
-from app.main import app
 from fastapi.testclient import TestClient
+
+from app.main import app
 
 def test_registration_fails_closed_without_sms_provider() -> None:
     response = TestClient(app).post(
