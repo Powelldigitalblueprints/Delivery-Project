@@ -10,6 +10,13 @@ from app.modules.identity.models import UserSession
 from app.modules.identity.tokens import InvalidTokenError, TokenPair, TokenService
 
 
+def _as_utc(value: datetime) -> datetime:
+    """Treat naive datetimes returned by SQLite as UTC for test portability."""
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
 def create_session(
     db: Session,
     *,
@@ -52,7 +59,7 @@ def rotate_refresh_session(
     if (
         session is None
         or session.revoked_at is not None
-        or session.expires_at <= now
+        or _as_utc(session.expires_at) <= now
     ):
         raise InvalidTokenError("Invalid or expired refresh token")
 
