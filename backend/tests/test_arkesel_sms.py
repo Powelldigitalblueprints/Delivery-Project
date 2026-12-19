@@ -15,7 +15,7 @@ def test_sender_posts_expected_payload_and_api_key() -> None:
 
     client = httpx.Client(transport=httpx.MockTransport(handler))
     sender = ArkeselSmsSender(
-        api_key="test-secret", sender_id="ProjDelivery", sandbox=True, client=client
+        api_key="test-secret", sender_id="PROJECTDLV", sandbox=True, client=client
     )
     sender.send_sms("+233241234567", "Your code is 123456")
 
@@ -24,7 +24,7 @@ def test_sender_posts_expected_payload_and_api_key() -> None:
     assert request.url == "https://sms.arkesel.com/api/v2/sms/send"
     assert request.headers["api-key"] == "test-secret"
     assert request.read() == (
-        b'{"sender":"ProjDelivery","message":"Your code is 123456",'
+        b'{"sender":"PROJECTDLV","message":"Your code is 123456",'
         b'"recipients":["+233241234567"],"sandbox":true}'
     )
     client.close()
