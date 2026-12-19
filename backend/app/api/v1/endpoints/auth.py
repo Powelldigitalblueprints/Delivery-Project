@@ -5,7 +5,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -82,7 +82,7 @@ def register(
     phone = _phone_or_422(payload.phone)
     email = payload.email
     existing = db.scalar(
-        select(User).where((User.phone_e164 == phone) | (User.email == email if email else False))
+        select(User).where((User.phone_e164 == phone) | (func.lower(User.email) == email if email else False))
     )
     if existing is not None:
         return MessageResponse(message=_REGISTERED_MESSAGE)
