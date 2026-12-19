@@ -4,12 +4,17 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from cryptography.fernet import Fernet, InvalidToken
-from sqlalchemy import Index, String, Text, func, text
+from sqlalchemy import Index, String, Text, func
 from sqlalchemy.orm import Mapped, Session, mapped_column
 from sqlalchemy.types import DateTime, Integer, Uuid
+from typing import Protocol
 
 from app.core.database import Base
-from app.modules.identity.otp import SmsSender
+
+
+class SmsSender(Protocol):
+    def send_sms(self, destination: str, message: str) -> None:
+        """Send an SMS or raise when the provider rejects it."""
 
 
 class NotificationOutbox(Base):
