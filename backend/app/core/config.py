@@ -22,6 +22,9 @@ class Settings(BaseSettings):
     otp_ttl_seconds: int = 300
     otp_cooldown_seconds: int = 60
     otp_hourly_limit: int = 5
+    arkesel_api_key: str | None = None
+    arkesel_sender_id: str | None = None
+    arkesel_sandbox: bool = True
     cors_origins: list[str] = ["http://localhost:3000", "http://localhost:5173"]
     log_level: str = "INFO"
 
@@ -61,8 +64,3 @@ class Settings(BaseSettings):
         if value < 0:
             raise ValueError("OTP cooldown cannot be negative")
         return value
-
-
-@lru_cache
-def get_settings() -> Settings:
-    return Settings()
