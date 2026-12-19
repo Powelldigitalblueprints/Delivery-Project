@@ -15,6 +15,9 @@ class Settings(BaseSettings):
     port: int = 8000
     database_url: str = "postgresql+psycopg://delivery:delivery@localhost:5432/delivery"
     redis_url: str = "redis://localhost:6379/0"
+    jwt_secret_key: str | None = None
+    access_token_minutes: int = 15
+    refresh_token_days: int = 30
     cors_origins: list[str] = ["http://localhost:3000", "http://localhost:5173"]
     log_level: str = "INFO"
 
