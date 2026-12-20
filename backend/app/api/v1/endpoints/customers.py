@@ -30,6 +30,10 @@ def _normalize_phone(value: str) -> str:
         raise HTTPException(status_code=422, detail="Enter a valid Ghana mobile number") from exc
 
 
+def _lock_customer(db: Session, user_id: UUID) -> None:
+    db.scalar(select(User.id).where(User.id == user_id).with_for_update())
+
+
 def _get_owned_address(db: Session, user_id: UUID, address_id: UUID) -> Address:
     address = db.scalar(
         select(Address).where(
@@ -97,6 +101,7 @@ def create_customer_address(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> AddressResponse:
+    _lock_customer(db, current_user.id)
     values = payload.model_dump(exclude={"recipient_phone"})
     values["recipient_phone_e164"] = _normalize_phone(payload.recipient_phone)
     has_active_address = db.scalar(
@@ -126,6 +131,7 @@ def update_customer_address(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> AddressResponse:
+    _lock_customer(db, current_user.id)
     address = _get_owned_address(db, current_user.id, address_id)
     values = payload.model_dump(exclude_unset=True)
     if "recipient_phone" in values:
@@ -153,6 +159,7 @@ def delete_customer_address(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> AddressResponse:
+    _lock_customer(db, current_user.id)
     address = _get_owned_address(db, current_user.id, address_id)
     was_default = address.is_default
     address.is_active = False
