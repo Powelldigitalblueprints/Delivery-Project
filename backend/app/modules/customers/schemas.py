@@ -90,9 +90,8 @@ class AddressUpdate(BaseModel):
     @model_validator(mode="after")
     def coordinates_must_be_paired(self):
         fields = self.model_fields_set
-        if "latitude" in fields or "longitude" in fields:
-            if self.latitude is None or self.longitude is None:
-                raise ValueError("Latitude and longitude must be updated together")
+        if ("latitude" in fields) != ("longitude" in fields):
+            raise ValueError("Latitude and longitude must be updated together")
         return self
 
 
