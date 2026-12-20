@@ -23,7 +23,7 @@ def upgrade() -> None:
     )
     op.create_table(
         "addresses",
-        sa.Column("id", uuid, primary_key=True),
+        sa.Column("id", uuid, primary_key=True, server_default=sa.text("gen_random_uuid()")),
         sa.Column("user_id", uuid, sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
         sa.Column("label", sa.String(40), nullable=False),
         sa.Column("recipient_name", sa.String(160), nullable=False),
