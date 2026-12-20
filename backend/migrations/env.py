@@ -8,6 +8,7 @@ from app.core.database import Base
 from app.modules.customers import models as customer_models  # noqa: F401
 from app.modules.identity import models as identity_models  # noqa: F401
 from app.modules.identity import notifications as notification_models  # noqa: F401
+from app.modules.merchants import models as merchant_models  # noqa: F401
 
 config = context.config
 if config.config_file_name is not None:
