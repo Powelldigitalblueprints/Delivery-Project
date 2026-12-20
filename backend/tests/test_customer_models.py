@@ -53,3 +53,29 @@ def test_address_country_code_is_normalized() -> None:
         country_code="gh",
     )
     assert payload.country_code == "GH"
+
+
+def test_address_rejects_whitespace_only_required_fields() -> None:
+    try:
+        AddressCreate(
+            label="   ",
+            recipient_name="Ama",
+            recipient_phone="0241234567",
+            address_line_1="House 4",
+            area="East Legon",
+            city="Accra",
+            region="Greater Accra",
+        )
+    except ValueError as exc:
+        assert "blank" in str(exc)
+    else:
+        raise AssertionError("Whitespace-only required text must be rejected")
+
+
+def test_address_update_rejects_null_recipient_phone() -> None:
+    try:
+        AddressUpdate(recipient_phone=None)
+    except ValueError as exc:
+        assert "cannot be null" in str(exc)
+    else:
+        raise AssertionError("Recipient phone cannot be cleared with null")
