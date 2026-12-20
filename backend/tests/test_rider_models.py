@@ -1,3 +1,5 @@
+import pytest
+
 from app.modules.riders.models import RiderDocument, RiderProfile, RiderVehicle
 from app.modules.riders.schemas import RiderApplicationCreate, RiderDocumentCreate, RiderVehicleCreate
 
@@ -32,11 +34,33 @@ def test_vehicle_type_is_normalized() -> None:
     assert payload.vehicle_type == "MOTORCYCLE"
 
 
-def test_document_type_is_validated() -> None:
+def test_document_type_and_mime_type_are_validated() -> None:
     payload = RiderDocumentCreate(
         document_type="government_id",
         storage_key="riders/abc/id/front",
         original_filename="ghana-card.jpg",
-        mime_type="image/jpeg",
+        mime_type="IMAGE/JPEG",
     )
     assert payload.document_type == "GOVERNMENT_ID"
+    assert payload.mime_type == "image/jpeg"
+
+
+@pytest.mark.parametrize("storage_key", ["https://example.com/id.pdf", "../id.pdf", "/private/id.pdf"])
+def test_document_rejects_non_private_storage_keys(storage_key: str) -> None:
+    with pytest.raises(ValueError, match="private object-storage key"):
+        RiderDocumentCreate(
+            document_type="government_id",
+            storage_key=storage_key,
+            original_filename="ghana-card.jpg",
+            mime_type="image/jpeg",
+        )
+
+
+def test_document_rejects_unsupported_mime_type() -> None:
+    with pytest.raises(ValueError, match="Only PDF, JPEG and PNG"):
+        RiderDocumentCreate(
+            document_type="government_id",
+            storage_key="riders/abc/id/front",
+            original_filename="payload.exe",
+            mime_type="application/octet-stream",
+        )
