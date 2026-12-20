@@ -60,8 +60,10 @@ def create_merchant(
         description=payload.description,
         status="PENDING",
     )
+    db.add(merchant)
+    db.flush()
     branch = MerchantBranch(
-        merchant=merchant,
+        merchant_id=merchant.id,
         name=payload.branch_name,
         address_line_1=payload.address_line_1,
         address_line_2=payload.address_line_2,
@@ -73,7 +75,7 @@ def create_merchant(
         place_id=payload.place_id,
         opening_hours_note=payload.opening_hours_note,
     )
-    db.add_all([merchant, branch])
+    db.add(branch)
     db.commit()
     db.refresh(merchant)
     return MerchantResponse.model_validate(merchant)
