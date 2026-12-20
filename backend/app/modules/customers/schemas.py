@@ -97,6 +97,26 @@ class AddressUpdate(BaseModel):
     def normalize_country_code(cls, value: str | None) -> str | None:
         return value.strip().upper() if value is not None else None
 
+    @field_validator("recipient_phone")
+    @classmethod
+    def phone_cannot_be_null(cls, value: str | None) -> str:
+        if value is None:
+            raise ValueError("Recipient phone cannot be null")
+        return value.strip()
+
+    @field_validator(
+        "label", "recipient_name", "address_line_1", "address_line_2",
+        "area", "city", "region", "postal_code", "place_id", "delivery_instructions"
+    )
+    @classmethod
+    def trim_update_text(cls, value: str | None, info) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if not value and info.field_name in {"label", "recipient_name", "address_line_1", "area", "city", "region"}:
+            raise ValueError("This field cannot be blank")
+        return value or None
+
     @model_validator(mode="after")
     def coordinates_must_be_paired(self):
         fields = self.model_fields_set
