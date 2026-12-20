@@ -44,6 +44,7 @@ def create_merchant(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> MerchantResponse:
+    db.scalar(select(User.id).where(User.id == current_user.id).with_for_update())
     existing = db.scalar(select(Merchant.id).where(Merchant.owner_user_id == current_user.id).limit(1))
     if existing is not None:
         raise HTTPException(status_code=409, detail="A merchant application already exists for this account")
