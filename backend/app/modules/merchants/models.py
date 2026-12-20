@@ -17,6 +17,7 @@ class Merchant(Base):
             "status IN ('PENDING', 'UNDER_REVIEW', 'APPROVED', 'REJECTED', 'SUSPENDED')",
             name="ck_merchants_status",
         ),
+        Index("uq_merchants_owner_user", "owner_user_id", unique=True),
         Index("ix_merchants_owner_created", "owner_user_id", "created_at"),
     )
 
