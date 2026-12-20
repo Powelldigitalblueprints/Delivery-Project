@@ -66,7 +66,10 @@ class AddressCreate(BaseModel):
     @field_validator("country_code")
     @classmethod
     def normalize_country_code(cls, value: str) -> str:
-        return value.strip().upper()
+        value = value.strip().upper()
+        if len(value) != 2:
+            raise ValueError("Country code must contain two letters")
+        return value
 
     @model_validator(mode="after")
     def coordinates_must_be_paired(self):
@@ -94,8 +97,13 @@ class AddressUpdate(BaseModel):
 
     @field_validator("country_code")
     @classmethod
-    def normalize_country_code(cls, value: str | None) -> str | None:
-        return value.strip().upper() if value is not None else None
+    def normalize_country_code(cls, value: str | None) -> str:
+        if value is None:
+            raise ValueError("Country code cannot be null")
+        value = value.strip().upper()
+        if len(value) != 2:
+            raise ValueError("Country code must contain two letters")
+        return value
 
     @field_validator("recipient_phone")
     @classmethod
@@ -110,7 +118,10 @@ class AddressUpdate(BaseModel):
     )
     @classmethod
     def trim_update_text(cls, value: str | None, info) -> str | None:
+        required_fields = {"label", "recipient_name", "address_line_1", "area", "city", "region"}
         if value is None:
+            if info.field_name in required_fields:
+                raise ValueError("This field cannot be null")
             return None
         value = value.strip()
         if not value and info.field_name in {"label", "recipient_name", "address_line_1", "area", "city", "region"}:
