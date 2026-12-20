@@ -84,9 +84,31 @@ class RiderDocumentCreate(BaseModel):
             raise ValueError("Unsupported document type")
         return value
 
-    @field_validator("storage_key", "original_filename", "mime_type")
+    @field_validator("storage_key")
     @classmethod
-    def clean_text(cls, value: str) -> str:
+    def private_storage_key_only(cls, value: str) -> str:
+        value = value.strip()
+        if (
+            not value
+            or "://" in value
+            or value.startswith(("/", "\\"))
+            or "\\" in value
+            or ".." in value.split("/")
+        ):
+            raise ValueError("A valid private object-storage key is required")
+        return value
+
+    @field_validator("mime_type")
+    @classmethod
+    def allowed_mime_type(cls, value: str) -> str:
+        value = value.strip().lower()
+        if value not in {"application/pdf", "image/jpeg", "image/png"}:
+            raise ValueError("Only PDF, JPEG and PNG documents are accepted")
+        return value
+
+    @field_validator("original_filename")
+    @classmethod
+    def clean_filename(cls, value: str) -> str:
         value = value.strip()
         if not value:
             raise ValueError("This field cannot be blank")
