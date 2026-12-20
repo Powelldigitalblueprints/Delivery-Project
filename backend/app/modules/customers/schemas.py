@@ -14,7 +14,12 @@ class CustomerProfileUpdate(BaseModel):
     @field_validator("first_name", "last_name")
     @classmethod
     def trim_names(cls, value: str | None) -> str | None:
-        return value.strip() if value is not None else None
+        if value is None:
+            return None
+        value = value.strip()
+        if not value:
+            raise ValueError("Name cannot be blank")
+        return value
 
 
 class CustomerProfileResponse(BaseModel):
@@ -51,7 +56,12 @@ class AddressCreate(BaseModel):
     )
     @classmethod
     def trim_text(cls, value: str | None) -> str | None:
-        return value.strip() if value is not None else None
+        if value is None:
+            return None
+        value = value.strip()
+        if not value:
+            raise ValueError("Address text fields cannot be blank")
+        return value
 
     @field_validator("country_code")
     @classmethod
