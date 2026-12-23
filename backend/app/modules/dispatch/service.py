@@ -19,15 +19,18 @@ persist their side effects (expiring an offer and cascading to the next
 rider before answering 409) carry ``persist_changes = True``; the API
 layer commits before returning those errors.
 
-Out of scope by slice: rider job flow after accept (5), tracking (6),
-money/COD (7). No surge (D6, unbuilt) and no COD-amount gating of
-dispatch (D9 undecided). Document-expiry and vehicle-capacity matching
+Slice 7 adds COD-cash gating (PENDING-ABDUL D9 recommended caps):
+riders at/over their cash cap, with overdue remittance, or on probation
+above their per-order limit are not offered COD-cash tasks (non-COD work
+keeps flowing), prepaid tasks are never offered before capture, and a
+prepaid no-rider expiry auto-refunds escrow. No surge (D6, config 1.0).
+Document-expiry and vehicle-capacity matching
 are not eligibility gates yet — approval (slice 1) is the document gate,
 and vehicles carry no capacity fields (design §10).
 """
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
@@ -48,6 +51,11 @@ from app.modules.deliveries.state_machine import (
     DeliveryStatus,
 )
 from app.modules.dispatch.models import DispatchOffer, RiderAvailability, RiderLocation
+from app.modules.money.config import MoneyConfig
+from app.modules.money.service import (
+    auto_refund_escrow_remainder,
+    rider_cod_state,
+)
 from app.modules.riders.models import RiderProfile, RiderVehicle
 from app.modules.tracking.service import (
     notify_no_rider,
@@ -68,6 +76,8 @@ class DispatchConfig:
     location_freshness_seconds: int = 60
     location_history_throttle_seconds: int = 30
     sweep_batch_size: int = 100
+    # Slice 7 money/COD gating config (PENDING-ABDUL D9 defaults).
+    money: MoneyConfig = field(default_factory=MoneyConfig)
 
     @classmethod
     def from_settings(cls, settings: Settings) -> "DispatchConfig":
@@ -80,6 +90,7 @@ class DispatchConfig:
                 settings.dispatch_location_history_throttle_seconds
             ),
             sweep_batch_size=settings.dispatch_sweep_batch_size,
+            money=MoneyConfig.from_settings(settings),
         )
 
 
@@ -277,6 +288,28 @@ class Candidate:
     idle_since: datetime
 
 
+def _task_order(db: Session, task: DeliveryTask) -> CourierOrder | None:
+    if task.source_type != "COURIER" or task.source_id is None:
+        return None
+    return db.get(CourierOrder, task.source_id)
+
+
+def _cod_cash_blocked(
+    db: Session,
+    *,
+    order: CourierOrder | None,
+    rider: RiderProfile,
+    config: DispatchConfig,
+    now: datetime,
+) -> bool:
+    """True when D9 gating bars this rider from a COD-cash task."""
+    if order is None or order.payment_method != "COD_CASH":
+        return False
+    state = rider_cod_state(db, rider=rider, config=config.money, now=now)
+    eligible, _reason = state.eligible_for(order.cod_amount_pesewas)
+    return not eligible
+
+
 def _eligible_candidates(
     db: Session, task: DeliveryTask, *, config: DispatchConfig, now: datetime
 ) -> list[Candidate]:
@@ -345,8 +378,13 @@ def _eligible_candidates(
     else:
         pairs = [(rider, availability) for rider, availability in db.execute(query).all()]
 
+    order = _task_order(db, task)
     candidates: list[Candidate] = []
     for rider, availability in pairs:
+        if _cod_cash_blocked(
+            db, order=order, rider=rider, config=config, now=now
+        ):
+            continue
         distance_m = distances.get(rider.id)
         if distance_m is None:
             distance_m = _haversine_m(
@@ -418,6 +456,15 @@ def ensure_offer(
     preserved across reassignment per design §3).
     """
     now = now or datetime.now(UTC)
+    order = _task_order(db, task)
+    if (
+        order is not None
+        and order.payment_method == "MOMO_PREPAID"
+        and order.payment_state != "PAID"
+    ):
+        # Prepaid-captured-before-searching guard (defence in depth:
+        # confirm keeps prepaid in DRAFT_QUOTE until capture).
+        return None
     if task.status != DeliveryStatus.SEARCHING.value:
         live = _live_offer_for_task(db, task.id)
         if live is not None:
@@ -449,6 +496,16 @@ def ensure_offer(
             now=now,
         )
         _mirror_order_status(db, task)
+        if order is not None and order.payment_method == "MOMO_PREPAID":
+            # Prepaid auto-refund on no-rider expiry (design §2).
+            auto_refund_escrow_remainder(
+                db,
+                order=order,
+                reason="No rider found; prepaid delivery fee refunded",
+                idempotency_key=f"no-rider-refund:{order.id}",
+                config=config.money,
+                now=now,
+            )
         notify_no_rider(db, task=task, sms_encryption_key=sms_encryption_key, now=now)
         return None
 
@@ -543,6 +600,13 @@ def accept_offer(
         raise OfferTaken("This delivery is no longer available")
     if not _rider_is_eligible(db, rider, config=config, now=now):
         raise RiderNotEligible("Rider is not currently eligible for dispatch")
+    if _cod_cash_blocked(
+        db, order=_task_order(db, task), rider=rider, config=config, now=now
+    ):
+        raise RiderNotEligible(
+            "Rider is not eligible for COD cash work right now "
+            "(cash cap, overdue remittance or probation limit)"
+        )
 
     claimed = db.execute(
         update(DispatchOffer)

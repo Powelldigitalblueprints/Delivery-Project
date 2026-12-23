@@ -199,7 +199,12 @@ def test_quote_snapshots_pricing_and_normalises_phones(db, client):
     assert quote["payment_method"] == "COD_CASH"
     assert quote["delivery_fee_payer"] == "RECIPIENT"
     assert quote["cod_amount_pesewas"] == 15000
-    assert quote["total_collectable_pesewas"] == 15000 + quote["delivery_fee_pesewas"]
+    # Slice 7: cash-COD fee GH₵2.00 (PENDING-ABDUL D9) is collectable
+    # at the door when the recipient pays the delivery fee.
+    assert quote["cod_fee_pesewas"] == 200
+    assert quote["total_collectable_pesewas"] == (
+        15000 + quote["delivery_fee_pesewas"] + 200
+    )
     snapshot = quote["pricing_snapshot"]
     assert snapshot["version"] == "aggressive-v1"
     assert snapshot["base_fare_pesewas"] == 1000

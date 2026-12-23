@@ -132,6 +132,7 @@ class CourierQuoteResponse(BaseModel):
     delivery_fee_pesewas: int
     rider_earnings_estimate_pesewas: int
     cod_amount_pesewas: int
+    cod_fee_pesewas: int = 0
     total_collectable_pesewas: int
     currency: str
     payment_method: str
@@ -155,6 +156,7 @@ class CourierOrderResponse(BaseModel):
     payment_state: str
     delivery_fee_pesewas: int
     cod_amount_pesewas: int
+    cod_fee_pesewas: int = 0
     total_collectable_pesewas: int
     currency: str
     leave_at_door: bool

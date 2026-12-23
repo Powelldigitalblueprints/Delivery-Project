@@ -7,8 +7,11 @@ method), creates the delivery task and moves it DRAFT_QUOTE -> SEARCHING,
 and enqueues the recipient PIN SMS in the same transaction when SMS
 encryption is configured. Slice 6 adds the recipient tracking share
 link at confirm (hashed at rest, plain token returned once and put in
-the PIN SMS when a public base URL is configured). No payment is
-processed here (slice 7) and no dispatch happens here (slice 4).
+the PIN SMS when a public base URL is configured). Slice 7: COD orders
+enter SEARCHING at confirm, but prepaid (MOMO_PREPAID) orders stay in
+DRAFT_QUOTE until the payment webhook captures — prepaid must never be
+dispatched before capture. Quote-time D4/D9 caps use the brief's
+recommended config defaults (PENDING-ABDUL).
 """
 
 import secrets
@@ -43,6 +46,7 @@ from app.modules.identity.phone_numbers import (
     InvalidPhoneNumber,
     normalize_ghana_mobile_number,
 )
+from app.modules.money.config import MoneyConfig
 from app.modules.tracking.service import (
     TrackingConfig,
     create_share_link,
@@ -85,6 +89,18 @@ class InvalidPhone(CourierError):
     status_code = 422
 
 
+class CodLimitExceeded(CourierError):
+    # PENDING-ABDUL D9 recommended per-order COD limits.
+    code = "COD_LIMIT_EXCEEDED"
+    status_code = 422
+
+
+class DeclaredValueExceedsCap(CourierError):
+    # PENDING-ABDUL D4 recommended declared-value acceptance cap.
+    code = "DECLARED_VALUE_EXCEEDS_CAP"
+    status_code = 422
+
+
 def _normalize_phone(value: str) -> str:
     try:
         return normalize_ghana_mobile_number(value)
@@ -99,10 +115,26 @@ def create_quote(
     payload: CourierQuoteCreate,
     config: PricingConfig,
     distance_provider: DistanceProvider | None = None,
+    money_config: MoneyConfig | None = None,
     now: datetime | None = None,
 ) -> CourierQuote:
     """Price a courier request and store the immutable quote snapshot."""
     now = now or datetime.now(UTC)
+    money_config = money_config or MoneyConfig()
+    # PENDING-ABDUL D4/D9 recommended caps, enforced as config defaults:
+    # above-cap parcels/COD are refused at quote, never silently carried.
+    declared_cap = money_config.liability_max_declared_pesewas
+    if payload.package.declared_value_pesewas > declared_cap:
+        raise DeclaredValueExceedsCap(
+            "Declared value exceeds the accepted cap of "
+            f"{declared_cap} pesewas"
+        )
+    cod_limit = money_config.cod_limit_for(payload.payment_method)
+    if cod_limit is not None and payload.cod_amount_pesewas > cod_limit:
+        raise CodLimitExceeded(
+            f"COD amount exceeds the {payload.payment_method} limit of "
+            f"{cod_limit} pesewas"
+        )
     provider = distance_provider or HaversineRoadFactorProvider(config.road_factor)
     estimate = provider.estimate(
         pickup_latitude=payload.pickup.latitude,
@@ -112,8 +144,12 @@ def create_quote(
     )
     delivery_fee = compute_delivery_fee_pesewas(estimate.distance_m, config)
     rider_earnings = compute_rider_earnings_pesewas(delivery_fee, config)
+    # Cash-COD fee (PENDING-ABDUL D9), paid by the delivery-fee payer and
+    # stated at booking: collectable at the door only when the recipient
+    # is the fee payer.
+    cod_fee = money_config.cod_fee_for(payload.payment_method)
     total_collectable = payload.cod_amount_pesewas + (
-        delivery_fee if payload.delivery_fee_payer == "RECIPIENT" else 0
+        delivery_fee + cod_fee if payload.delivery_fee_payer == "RECIPIENT" else 0
     )
     quote = CourierQuote(
         id=uuid4(),
@@ -156,6 +192,7 @@ def create_quote(
         delivery_fee_pesewas=delivery_fee,
         rider_earnings_estimate_pesewas=rider_earnings,
         cod_amount_pesewas=payload.cod_amount_pesewas,
+        cod_fee_pesewas=cod_fee,
         total_collectable_pesewas=total_collectable,
         currency="GHS",
         payment_method=payload.payment_method,
@@ -253,7 +290,12 @@ def confirm_order(
         # of the order row itself is required by the FK. The task is
         # created first in practice via source_id=order.id.
         delivery_task_id=uuid4(),
-        status=DeliveryStatus.SEARCHING.value,
+        # Prepaid stays DRAFT_QUOTE until capture (slice 7 guard).
+        status=(
+            DeliveryStatus.DRAFT_QUOTE.value
+            if quote.payment_method == "MOMO_PREPAID"
+            else DeliveryStatus.SEARCHING.value
+        ),
         payment_method=quote.payment_method,
         payment_state=(
             "AWAITING_PREPAYMENT"
@@ -262,6 +304,7 @@ def confirm_order(
         ),
         delivery_fee_pesewas=quote.delivery_fee_pesewas,
         cod_amount_pesewas=quote.cod_amount_pesewas,
+        cod_fee_pesewas=quote.cod_fee_pesewas,
         total_collectable_pesewas=quote.total_collectable_pesewas,
         currency=quote.currency,
         pickup_code_hash=hash_code(
@@ -305,16 +348,19 @@ def confirm_order(
     db.add(order)
     db.flush()
 
-    transition(
-        db,
-        task,
-        DeliveryStatus.SEARCHING,
-        actor_type=ActorType.SENDER,
-        actor_user_id=customer.id,
-        idempotency_key=f"courier-confirm:{order.id}",
-        metadata={"order_reference": reference, "quote_id": str(quote.id)},
-        now=now,
-    )
+    if quote.payment_method != "MOMO_PREPAID":
+        transition(
+            db,
+            task,
+            DeliveryStatus.SEARCHING,
+            actor_type=ActorType.SENDER,
+            actor_user_id=customer.id,
+            idempotency_key=f"courier-confirm:{order.id}",
+            metadata={"order_reference": reference, "quote_id": str(quote.id)},
+            now=now,
+        )
+    # MOMO_PREPAID: task remains DRAFT_QUOTE; the capture webhook moves
+    # it to SEARCHING (money.service._apply_capture).
 
     tracking_config = tracking_config or TrackingConfig()
     _link, tracking_token = create_share_link(

@@ -93,6 +93,7 @@ def _job_response(ctx: JobContext) -> JobResponse:
         payment_state=order.payment_state,
         delivery_fee_pesewas=order.delivery_fee_pesewas,
         cod_amount_pesewas=order.cod_amount_pesewas,
+        cod_fee_pesewas=order.cod_fee_pesewas,
         total_collectable_pesewas=order.total_collectable_pesewas,
         currency=order.currency,
         package_category=quote.package_category,
@@ -234,6 +235,9 @@ def post_complete(
         pin=payload.pin,
         without_pin_reason=payload.without_pin_reason,
         proof_photo_key=payload.proof_photo_key,
+        cod_collected_pesewas=payload.cod_collected_pesewas,
+        cod_collection_method=payload.cod_collection_method,
+        cod_reference=payload.cod_reference,
         pepper=_pepper(),
         config=_config(),
         idempotency_key=idempotency_key,
@@ -299,6 +303,7 @@ def post_cancel_order(
             order_id=order_id,
             sender=current_user,
             reason=payload.reason,
+            config=_config(),
             idempotency_key=idempotency_key,
         )
     except JobError as error:

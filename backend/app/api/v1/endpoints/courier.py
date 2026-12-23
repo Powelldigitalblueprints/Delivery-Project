@@ -28,6 +28,7 @@ from app.modules.courier.service import (
 )
 from app.modules.identity.dependencies import get_current_user
 from app.modules.identity.models import User
+from app.modules.money.config import MoneyConfig
 from app.modules.tracking.service import TrackingConfig
 
 router = APIRouter(prefix="/courier", tags=["courier"])
@@ -50,6 +51,7 @@ def _quote_response(quote: CourierQuote) -> CourierQuoteResponse:
         delivery_fee_pesewas=quote.delivery_fee_pesewas,
         rider_earnings_estimate_pesewas=quote.rider_earnings_estimate_pesewas,
         cod_amount_pesewas=quote.cod_amount_pesewas,
+        cod_fee_pesewas=quote.cod_fee_pesewas,
         total_collectable_pesewas=quote.total_collectable_pesewas,
         currency=quote.currency,
         payment_method=quote.payment_method,
@@ -79,6 +81,7 @@ def _order_response(
         payment_state=order.payment_state,
         delivery_fee_pesewas=order.delivery_fee_pesewas,
         cod_amount_pesewas=order.cod_amount_pesewas,
+        cod_fee_pesewas=order.cod_fee_pesewas,
         total_collectable_pesewas=order.total_collectable_pesewas,
         currency=order.currency,
         leave_at_door=quote.leave_at_door,
@@ -102,9 +105,16 @@ def create_courier_quote(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> CourierQuoteResponse:
-    config = PricingConfig.from_settings(get_settings())
+    settings = get_settings()
+    config = PricingConfig.from_settings(settings)
     try:
-        quote = create_quote(db, customer=current_user, payload=payload, config=config)
+        quote = create_quote(
+            db,
+            customer=current_user,
+            payload=payload,
+            config=config,
+            money_config=MoneyConfig.from_settings(settings),
+        )
     except CourierError as error:
         db.rollback()
         raise _raise(error) from error
