@@ -52,8 +52,9 @@ class Settings(BaseSettings):
 
     # Dispatch (slice 4, decision D5 settled 2026-12-23): sequential
     # offers, 25-second offer expiry, search rings widening 2/4/7 km,
-    # 10-minute no-rider expiry. No surge (D6) and no COD-amount gating
-    # (D9) in v1. All values are config, changeable without code.
+    # 10-minute no-rider expiry. No surge at launch (D6 settled
+    # 2026-12-23); COD-amount gating (D9, settled 2026-12-23) lives in
+    # the money config below. All values are config.
     dispatch_offer_expiry_seconds: int = 25
     dispatch_ring_radii_m: list[int] = [2000, 4000, 7000]
     dispatch_search_timeout_seconds: int = 600
@@ -85,9 +86,9 @@ class Settings(BaseSettings):
     payment_intent_ttl_seconds: int = 900
     rider_payout_minimum_pesewas: int = 0
 
-    # PENDING-ABDUL (decision D4 NOT decided, 2026-12-23 brief): values
-    # below are the brief's RECOMMENDED liability package used only as
-    # env-overridable defaults until Abdul decides. Money is pesewas.
+    # Decision D4 settled 2026-12-23 (Abdul took the brief's recommended
+    # liability package): values below are env-overridable config
+    # defaults. Money is pesewas.
     liability_max_declared_pesewas: int = 50000  # GH₵500 acceptance cap
     liability_included_cover_pesewas: int = 25000  # GH₵250 included cover
     liability_protection_rate_bps: int = 300  # 3% optional protection
@@ -96,16 +97,16 @@ class Settings(BaseSettings):
     claim_window_business_days: int = 3
     claims_reserve_per_order_pesewas: int = 50  # GH₵0.50/order reserve
 
-    # PENDING-ABDUL (decision D6 NOT decided): no surge at launch. The
-    # multiplier exists in config at 1.0 and surge is disabled; the cap
-    # and review trigger are the brief's recommended values.
+    # Decision D6 settled 2026-12-23 (recommended package): no surge at
+    # launch. The multiplier exists in config at 1.0 and surge is
+    # disabled; cap 1.25x and the 15% review trigger gate any future use.
     surge_enabled: bool = False
     surge_multiplier: float = 1.0
     surge_max_multiplier: float = 1.25
     surge_review_expiry_rate: float = 0.15
 
-    # PENDING-ABDUL (decision D9 NOT decided): brief's RECOMMENDED COD
-    # package as env-overridable defaults. Cash COD is capped and priced;
+    # Decision D9 settled 2026-12-23 (recommended package): COD values
+    # below are env-overridable config defaults. Cash COD is capped and priced;
     # COD_MOMO (recipient pays the platform directly) is fee-free with a
     # higher limit. Remittance deadline is Africa/Accra local time
     # (UTC+0, no DST). Money is pesewas.

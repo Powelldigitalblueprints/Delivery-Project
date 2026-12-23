@@ -19,7 +19,7 @@ persist their side effects (expiring an offer and cascading to the next
 rider before answering 409) carry ``persist_changes = True``; the API
 layer commits before returning those errors.
 
-Slice 7 adds COD-cash gating (PENDING-ABDUL D9 recommended caps):
+Slice 7 adds COD-cash gating (Decision D9 settled 2026-12-23 (recommended package) caps):
 riders at/over their cash cap, with overdue remittance, or on probation
 above their per-order limit are not offered COD-cash tasks (non-COD work
 keeps flowing), prepaid tasks are never offered before capture, and a
@@ -76,7 +76,7 @@ class DispatchConfig:
     location_freshness_seconds: int = 60
     location_history_throttle_seconds: int = 30
     sweep_batch_size: int = 100
-    # Slice 7 money/COD gating config (PENDING-ABDUL D9 defaults).
+    # Slice 7 money/COD gating config (decision D9 (settled 2026-12-23) defaults).
     money: MoneyConfig = field(default_factory=MoneyConfig)
 
     @classmethod

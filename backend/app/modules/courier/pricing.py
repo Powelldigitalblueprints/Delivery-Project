@@ -32,7 +32,7 @@ class PricingConfig:
     rider_minimum_pesewas: int
     road_factor: float
     quote_ttl_seconds: int
-    # PENDING-ABDUL D6: no surge at launch; multiplier config at 1.0,
+    # decision D6 (settled 2026-12-23): no surge at launch; multiplier config at 1.0,
     # capped at surge_max_multiplier if ever enabled on evidence.
     surge_enabled: bool = False
     surge_multiplier: float = 1.0

@@ -1,7 +1,7 @@
 """Claims, ratings and admin ops.
 
 Slice 8 (design §5 liability, §8). Adds declared-value protection
-selection/fee snapshots on courier quotes/orders (PENDING-ABDUL D4
+selection/fee snapshots on courier quotes/orders (decision D4 (settled 2026-12-23)
 recommended defaults in config), the claims + claim_events tables
 (one claim per order, reserve-funded approval into the slice-7
 ledger), admin_audit_events, without_pin_reviews, canned_message_logs
@@ -69,7 +69,7 @@ def _fk(name: str, target: str, *, nullable: bool = True, ondelete: str | None =
 
 
 def upgrade() -> None:
-    # Declared-value protection snapshot (PENDING-ABDUL D4).
+    # Declared-value protection snapshot (decision D4 (settled 2026-12-23)).
     for table in ("courier_quotes", "courier_orders"):
         op.add_column(
             table,

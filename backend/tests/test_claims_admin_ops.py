@@ -1,8 +1,8 @@
 """Claims + ratings + admin ops (slice 8, design §5/§8).
 
-PENDING-ABDUL D4 recommended defaults (GH₵500 declared cap, GH₵250
-included cover, 3% protection min GH₵5 to GH₵2,000, 3-business-day
-window, GH₵0.50/order reserve) are exercised as config, not settled
+Decision D4 settled 2026-12-23 (recommended package: GH₵500 declared
+cap, GH₵250 included cover, 3% protection min GH₵5 to GH₵2,000,
+3-business-day window, GH₵0.50/order reserve) is exercised as config
 policy. 2026-12-23 is a Wednesday; 25th Friday, 28th Monday.
 """
 
@@ -543,7 +543,7 @@ def test_reject_requires_reason_and_is_final(db: Session) -> None:
         pay_claim(db, claim=claim, actor=admin, payout_reference="X", now=NOW)
 
 
-# --- Protection purchase (quote-time, PENDING-ABDUL D4) ------------------
+# --- Protection purchase (quote-time, decision D4 (settled 2026-12-23)) ------------------
 
 
 def test_protection_fee_minimum_and_acceptance_caps(db: Session) -> None:

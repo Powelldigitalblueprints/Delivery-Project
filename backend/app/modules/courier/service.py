@@ -10,8 +10,8 @@ link at confirm (hashed at rest, plain token returned once and put in
 the PIN SMS when a public base URL is configured). Slice 7: COD orders
 enter SEARCHING at confirm, but prepaid (MOMO_PREPAID) orders stay in
 DRAFT_QUOTE until the payment webhook captures — prepaid must never be
-dispatched before capture. Quote-time D4/D9 caps use the brief's
-recommended config defaults (PENDING-ABDUL).
+dispatched before capture. Quote-time D4/D9 caps use the settled
+2026-12-23 recommended-package config defaults.
 """
 
 import secrets
@@ -90,19 +90,19 @@ class InvalidPhone(CourierError):
 
 
 class CodLimitExceeded(CourierError):
-    # PENDING-ABDUL D9 recommended per-order COD limits.
+    # Decision D9 settled 2026-12-23 (recommended package) per-order COD limits.
     code = "COD_LIMIT_EXCEEDED"
     status_code = 422
 
 
 class DeclaredValueExceedsCap(CourierError):
-    # PENDING-ABDUL D4 recommended declared-value acceptance cap.
+    # Decision D4 settled 2026-12-23 (recommended package) declared-value acceptance cap.
     code = "DECLARED_VALUE_EXCEEDS_CAP"
     status_code = 422
 
 
 class ProtectionRequiresDeclaredValue(CourierError):
-    # Slice 8, PENDING-ABDUL D4: protection prices off declared value.
+    # Slice 8, decision D4 (settled 2026-12-23): protection prices off declared value.
     code = "PROTECTION_REQUIRES_DECLARED_VALUE"
     status_code = 422
 
@@ -127,7 +127,7 @@ def create_quote(
     """Price a courier request and store the immutable quote snapshot."""
     now = now or datetime.now(UTC)
     money_config = money_config or MoneyConfig()
-    # PENDING-ABDUL D4/D9 recommended caps, enforced as config defaults:
+    # D4/D9 settled 2026-12-23 (recommended package) caps, enforced as config defaults:
     # above-cap parcels/COD are refused at quote, never silently carried.
     # Slice 8: buying declared-value protection raises the acceptance
     # cap to the protected maximum (brief D4 recommended).
@@ -164,7 +164,7 @@ def create_quote(
     )
     delivery_fee = compute_delivery_fee_pesewas(estimate.distance_m, config)
     rider_earnings = compute_rider_earnings_pesewas(delivery_fee, config)
-    # Cash-COD fee (PENDING-ABDUL D9), paid by the delivery-fee payer and
+    # Cash-COD fee (decision D9 (settled 2026-12-23)), paid by the delivery-fee payer and
     # stated at booking: collectable at the door only when the recipient
     # is the fee payer.
     cod_fee = money_config.cod_fee_for(payload.payment_method)

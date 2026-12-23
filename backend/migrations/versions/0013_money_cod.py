@@ -3,7 +3,7 @@
 Slice 7 (design §5, §7). Append-only double-entry ledger in integer
 pesewas, signed idempotent payment webhooks, COD expected/collected/
 remitted reconciled per order, rider cash caps/remittance/probation
-(PENDING-ABDUL D9 recommended config defaults), fee charges, refunds
+(Decision D9 settled 2026-12-23 (recommended package) config defaults), fee charges, refunds
 and payout batches. Seeds the money.* admin permissions to the admin
 role (slice-1 pattern; no implicit administrator shortcut).
 
@@ -59,7 +59,7 @@ def _fk(name: str, target: str, *, nullable: bool = True, unique: bool = False):
 
 
 def upgrade() -> None:
-    # Cash-COD fee snapshot on quote/order (PENDING-ABDUL D9).
+    # Cash-COD fee snapshot on quote/order (decision D9 (settled 2026-12-23)).
     op.add_column(
         "courier_quotes",
         sa.Column(
