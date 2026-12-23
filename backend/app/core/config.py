@@ -61,6 +61,10 @@ class Settings(BaseSettings):
     dispatch_location_history_throttle_seconds: int = 30
     dispatch_sweep_batch_size: int = 100
 
+    # Rider job flow (slice 5): pickup-code / delivery-PIN attempts are
+    # capped, then the code locks until support unlocks it (design §2).
+    job_code_max_attempts: int = 5
+
     @field_validator("api_v1_prefix")
     @classmethod
     def normalise_api_prefix(cls, value: str) -> str:

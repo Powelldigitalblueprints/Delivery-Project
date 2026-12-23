@@ -180,6 +180,14 @@ class CourierOrder(Base):
             "AND total_collectable_pesewas >= 0",
             name="ck_courier_orders_amounts_nonnegative",
         ),
+        CheckConstraint(
+            "cancel_fee_state IN ('NONE', 'RECORDED_UNPAID', 'CHARGED', 'WAIVED')",
+            name="ck_courier_orders_cancel_fee_state",
+        ),
+        CheckConstraint(
+            "cancel_fee_pesewas >= 0",
+            name="ck_courier_orders_cancel_fee_nonnegative",
+        ),
         Index(
             "uq_courier_orders_customer_idempotency_key",
             "customer_user_id",
@@ -236,6 +244,21 @@ class CourierOrder(Base):
     delivery_pin_attempts: Mapped[int] = mapped_column(
         Integer, nullable=False, server_default="0"
     )
+    # Slice 5: attempt caps lock the code; support unlocks (admin ops).
+    pickup_code_locked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    delivery_pin_locked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    # Slice 5 records the D2 cancel-fee stage/amount; charging is slice 7.
+    cancel_fee_pesewas: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0"
+    )
+    cancel_fee_state: Mapped[str] = mapped_column(
+        String(20), nullable=False, server_default="NONE"
+    )
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     codes_generated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
     )
