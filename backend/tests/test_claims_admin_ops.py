@@ -1048,7 +1048,15 @@ def test_admin_ops_api_unlock_force_and_suspend(
     )
     assert illegal.status_code == 409
 
-    # Suspension via the slice-1 route carries slice-8 effects.
+    # Suspension via the slice-1 route carries slice-8 effects. The
+    # endpoint cascades on the real clock, so align the replacement's
+    # location freshness and the search clock to it (fixtures use the
+    # fixed NOW, which goes stale as real time passes it).
+    real_now = datetime.now(UTC)
+    availability = db.get(RiderAvailability, replacement.id)
+    availability.last_location_at = real_now
+    task.searching_started_at = real_now
+    db.commit()
     suspended = client.post(
         f"/api/v1/admin/riders/{rider.id}/suspend",
         json={"reason": "Fraud report under review"},
