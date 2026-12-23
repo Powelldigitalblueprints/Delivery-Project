@@ -29,6 +29,27 @@ class Settings(BaseSettings):
     cors_origins: list[str] = ["http://localhost:3000", "http://localhost:5173"]
     log_level: str = "INFO"
 
+    # Courier pricing (slice 3). Defaults are Abdul's aggressive set of
+    # 2026-12-23; every quote snapshots the values it used, so changing
+    # these never reprices an existing quote or order. Money is pesewas.
+    courier_pricing_version: str = "aggressive-v1"
+    courier_base_fare_pesewas: int = 1000
+    courier_per_km_pesewas: int = 200
+    courier_minimum_fare_pesewas: int = 1600
+    courier_cancel_fee_en_route_pesewas: int = 800
+    courier_wait_free_minutes: int = 5
+    courier_wait_per_minute_pesewas: int = 40
+    courier_wait_cap_pesewas: int = 800
+    courier_rider_share_percent: int = 85
+    courier_rider_minimum_pesewas: int = 1400
+    # Straight-line distance is multiplied by this road factor until a
+    # routing provider is chosen (decision D8).
+    courier_road_factor: float = 1.3
+    courier_quote_ttl_seconds: int = 600
+    # Pepper for hashing pickup codes / delivery PINs. Falls back to
+    # otp_pepper when unset; confirm refuses to run without either.
+    delivery_code_pepper: str | None = None
+
     @field_validator("api_v1_prefix")
     @classmethod
     def normalise_api_prefix(cls, value: str) -> str:
@@ -45,13 +66,13 @@ class Settings(BaseSettings):
             raise ValueError(f"APP_ENV must be one of {sorted(allowed)}")
         return value
 
-    @field_validator("otp_pepper")
+    @field_validator("otp_pepper", "delivery_code_pepper")
     @classmethod
-    def validate_otp_pepper(cls, value: str | None) -> str | None:
+    def validate_peppers(cls, value: str | None, info) -> str | None:
         if value == "":
             return None
         if value is not None and len(value.encode("utf-8")) < 32:
-            raise ValueError("OTP_PEPPER must contain at least 32 bytes")
+            raise ValueError(f"{info.field_name.upper()} must contain at least 32 bytes")
         return value
 
     @field_validator("notification_encryption_key")

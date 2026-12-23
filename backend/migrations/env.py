@@ -6,6 +6,7 @@ from sqlalchemy import engine_from_config, pool
 from app.core.config import get_settings
 from app.core.database import Base
 from app.modules.admin import models as admin_models  # noqa: F401
+from app.modules.courier import models as courier_models  # noqa: F401
 from app.modules.customers import models as customer_models  # noqa: F401
 from app.modules.deliveries import models as delivery_models  # noqa: F401
 from app.modules.identity import models as identity_models  # noqa: F401
