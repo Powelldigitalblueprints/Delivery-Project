@@ -163,7 +163,11 @@ def accept_my_offer(
     rider = _owned_rider(db, current_user.id)
     try:
         offer, _task = accept_offer(
-            db, offer_id=offer_id, rider=rider, config=_config()
+            db,
+            offer_id=offer_id,
+            rider=rider,
+            config=_config(),
+            sms_encryption_key=get_settings().notification_encryption_key,
         )
     except DispatchError as error:
         raise _raise(db, error) from error

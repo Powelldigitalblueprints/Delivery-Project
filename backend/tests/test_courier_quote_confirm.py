@@ -37,6 +37,7 @@ from app.modules.identity.dependencies import get_current_user
 from app.modules.identity.models import User
 from app.modules.identity.notifications import NotificationOutbox, decrypt_notification
 from app.modules.riders.models import RiderProfile
+from app.modules.tracking.models import TrackingShareLink
 
 NOW = datetime(2026, 12, 23, tzinfo=UTC)
 PEPPER = "test-delivery-code-pepper-at-least-32-bytes"
@@ -60,6 +61,7 @@ def db() -> Generator[Session, None, None]:
         CourierQuote.__table__,
         CourierOrder.__table__,
         NotificationOutbox.__table__,
+        TrackingShareLink.__table__,
     ]
     Base.metadata.create_all(engine, tables=tables)
     session = sessionmaker(bind=engine, expire_on_commit=False)()

@@ -65,6 +65,18 @@ class Settings(BaseSettings):
     # capped, then the code locks until support unlocks it (design §2).
     job_code_max_attempts: int = 5
 
+    # Tracking (slice 6, design §4): recipient share links expire and
+    # can be revoked/rotated by the sender; live position is labelled
+    # stale past the threshold and no ETA is served from stale fixes.
+    # ETA speed is an Accra-average assumption until D8 picks a router.
+    tracking_share_link_ttl_hours: int = 72
+    tracking_location_stale_seconds: int = 120
+    tracking_eta_speed_kmh: float = 25.0
+    tracking_ws_poll_seconds: float = 5.0
+    # Public base for share links in SMS, e.g. https://track.example.com
+    # (link becomes {base}/track/{token}); unset = token only, no URL.
+    tracking_share_base_url: str | None = None
+
     @field_validator("api_v1_prefix")
     @classmethod
     def normalise_api_prefix(cls, value: str) -> str:

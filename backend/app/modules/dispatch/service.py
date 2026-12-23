@@ -49,6 +49,11 @@ from app.modules.deliveries.state_machine import (
 )
 from app.modules.dispatch.models import DispatchOffer, RiderAvailability, RiderLocation
 from app.modules.riders.models import RiderProfile, RiderVehicle
+from app.modules.tracking.service import (
+    notify_no_rider,
+    notify_reassignment,
+    notify_rider_assigned,
+)
 
 # Distances within this bucket count as near-equal for the idle tie-break.
 _FAIRNESS_BUCKET_M = 250
@@ -402,6 +407,7 @@ def ensure_offer(
     task: DeliveryTask,
     *,
     config: DispatchConfig,
+    sms_encryption_key: str | None = None,
     now: datetime | None = None,
 ) -> DispatchOffer | None:
     """Make sure a SEARCHING task has a live offer, or expire the search.
@@ -443,6 +449,7 @@ def ensure_offer(
             now=now,
         )
         _mirror_order_status(db, task)
+        notify_no_rider(db, task=task, sms_encryption_key=sms_encryption_key, now=now)
         return None
 
     candidates = _eligible_candidates(db, task, config=config, now=now)
@@ -514,6 +521,7 @@ def accept_offer(
     offer_id: UUID,
     rider: RiderProfile,
     config: DispatchConfig,
+    sms_encryption_key: str | None = None,
     now: datetime | None = None,
 ) -> tuple[DispatchOffer, DeliveryTask]:
     """Accept a live offer: claim the task race-safely (design §3)."""
@@ -571,6 +579,10 @@ def accept_offer(
         availability.idle_since = None
         availability.updated_at = now
     _mirror_order_status(db, task)
+    # SMS matrix (design §4, slice 6): sender + recipient assigned.
+    notify_rider_assigned(
+        db, task=task, rider=rider, sms_encryption_key=sms_encryption_key, now=now
+    )
     db.flush()
     db.refresh(offer)
     return offer, task
@@ -623,6 +635,7 @@ def release_assignment(
     rider: RiderProfile,
     reason: str | None = None,
     config: DispatchConfig,
+    sms_encryption_key: str | None = None,
     now: datetime | None = None,
 ) -> DispatchOffer | None:
     """Rider cancels pre-pickup: task returns to SEARCHING for reassignment.
@@ -648,8 +661,11 @@ def release_assignment(
         availability.idle_since = now
         availability.updated_at = now
     _mirror_order_status(db, task)
+    notify_reassignment(db, task=task, sms_encryption_key=sms_encryption_key, now=now)
     db.flush()
-    return ensure_offer(db, task, config=config, now=now)
+    return ensure_offer(
+        db, task, config=config, sms_encryption_key=sms_encryption_key, now=now
+    )
 
 
 def current_offer_for_rider(
@@ -678,7 +694,11 @@ def current_offer_for_rider(
 
 
 def sweep(
-    db: Session, *, config: DispatchConfig, now: datetime | None = None
+    db: Session,
+    *,
+    config: DispatchConfig,
+    sms_encryption_key: str | None = None,
+    now: datetime | None = None,
 ) -> dict[str, int]:
     """One DB-driven dispatch pass (worker entry point, no Redis in v1).
 
@@ -711,7 +731,9 @@ def sweep(
         .limit(config.sweep_batch_size)
     ).all()
     for task in tasks:
-        offer = ensure_offer(db, task, config=config, now=now)
+        offer = ensure_offer(
+            db, task, config=config, sms_encryption_key=sms_encryption_key, now=now
+        )
         if task.status == DeliveryStatus.EXPIRED_NO_RIDER.value:
             counts["expired_no_rider"] += 1
         elif offer is not None:

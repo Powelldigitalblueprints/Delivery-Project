@@ -46,6 +46,7 @@ from app.modules.jobs.service import (
     unable_to_deliver,
 )
 from app.modules.riders.models import RiderProfile, RiderVehicle
+from app.modules.tracking.models import TrackingShareLink
 
 NOW = datetime(2026, 12, 23, tzinfo=UTC)
 PEPPER = "test-delivery-code-pepper-at-least-32-bytes"
@@ -74,6 +75,7 @@ def db() -> Generator[Session, None, None]:
         RiderLocation.__table__,
         DispatchOffer.__table__,
         ContactReveal.__table__,
+        TrackingShareLink.__table__,
     ]
     Base.metadata.create_all(engine, tables=tables)
     session = sessionmaker(bind=engine, expire_on_commit=False)()
