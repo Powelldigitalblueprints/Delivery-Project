@@ -10,7 +10,13 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.database import get_db
-from app.modules.identity.models import User, UserSession
+from app.modules.identity.models import (
+    Permission,
+    RolePermission,
+    User,
+    UserRole,
+    UserSession,
+)
 from app.modules.identity.tokens import InvalidTokenError, TokenService
 
 _bearer = HTTPBearer(auto_error=False)
@@ -61,3 +67,42 @@ def get_current_user(
     if user is None:
         raise unauthorized
     return user
+
+
+# Permission keys enforced by protected (administrator) endpoints. The
+# ``admin`` role holding these permissions is seeded by migration 0007.
+PERMISSION_RIDERS_REVIEW = "riders.review"
+PERMISSION_MERCHANTS_REVIEW = "merchants.review"
+
+
+def user_has_permission(db: Session, user_id: UUID, permission_key: str) -> bool:
+    granted = db.scalar(
+        select(UserRole.id)
+        .join(RolePermission, RolePermission.role_id == UserRole.role_id)
+        .join(Permission, Permission.id == RolePermission.permission_id)
+        .where(UserRole.user_id == user_id, Permission.key == permission_key)
+        .limit(1)
+    )
+    return granted is not None
+
+
+def require_permission(permission_key: str):
+    """Dependency factory: authenticated user must hold ``permission_key``.
+
+    Enforcement is permission-based (user -> role -> permission); there is no
+    implicit administrator shortcut, so access can be narrowed per role later
+    without changing endpoints.
+    """
+
+    def dependency(
+        current_user: User = Depends(get_current_user),
+        db: Session = Depends(get_db),
+    ) -> User:
+        if not user_has_permission(db, current_user.id, permission_key):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You do not have permission to perform this action",
+            )
+        return current_user
+
+    return dependency
