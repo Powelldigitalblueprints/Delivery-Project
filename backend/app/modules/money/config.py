@@ -1,10 +1,9 @@
 """Money configuration (slice 7, design §5).
 
-PENDING-ABDUL: decisions D4 (liability), D6 (surge) and D9 (COD limits)
-were NOT decided when this slice was built. The defaults below are the
-2026-12-23 decision brief's RECOMMENDED values, used only as
-env-overridable config defaults so the code paths exist and are tested;
-Abdul's morning decision can change every number without code changes.
+Decisions D4 (liability), D6 (surge) and D9 (COD limits) were settled
+2026-12-23: Abdul took the decision brief's recommended package. The
+defaults below are those settled values, env-overridable so a future
+change needs no code change.
 Settled pricing (base GH₵10, GH₵2/km, min GH₵16, cancel GH₵8, wait
 GH₵0.40/min cap GH₵8 after 5 free minutes, return fare same formula
 capped at the original, rider 85% min GH₵14) lives in courier pricing
@@ -25,7 +24,7 @@ class MoneyConfig:
     payment_intent_ttl_seconds: int = 900
     rider_payout_minimum_pesewas: int = 0
 
-    # PENDING-ABDUL D4 recommended: accept declared value <= GH₵500,
+    # Decision D4 settled 2026-12-23 (recommended package): accept declared value <= GH₵500,
     # included cover to GH₵250, optional protection 3% (min GH₵5) to
     # full declared value up to GH₵2,000, 3-business-day claim window,
     # GH₵0.50/order claims reserve levy.
@@ -37,14 +36,14 @@ class MoneyConfig:
     claim_window_business_days: int = 3
     claims_reserve_per_order_pesewas: int = 50
 
-    # PENDING-ABDUL D6 recommended: no surge at launch, multiplier in
+    # Decision D6 settled 2026-12-23 (recommended package): no surge at launch, multiplier in
     # config at 1.0, capped 1.25x only on expiry-rate evidence.
     surge_enabled: bool = False
     surge_multiplier: float = 1.0
     surge_max_multiplier: float = 1.25
     surge_review_expiry_rate: float = 0.15
 
-    # PENDING-ABDUL D9 recommended: cash COD <= GH₵500/order, rider
+    # Decision D9 settled 2026-12-23 (recommended package): cash COD <= GH₵500/order, rider
     # outstanding cash cap GH₵1,000, remit same day by 22:00 (within
     # 4 hours once the cap is hit), new-rider probation GH₵200/GH₵500
     # for the first 20 deliveries or 7 days (whichever later), GH₵2.00
@@ -114,7 +113,7 @@ class MoneyConfig:
             return self.cod_momo_max_per_order_pesewas
         return None
 
-    # --- Slice 8 claims helpers (PENDING-ABDUL D4 recommended) ------
+    # --- Slice 8 claims helpers (Decision D4 settled 2026-12-23 (recommended package)) ------
 
     def declared_value_cap_for(self, *, protection_selected: bool) -> int:
         """Acceptance cap: protected parcels may declare more (D4)."""

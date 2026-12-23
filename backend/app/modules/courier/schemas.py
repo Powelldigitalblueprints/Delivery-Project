@@ -88,7 +88,7 @@ class CourierQuoteCreate(BaseModel):
     payment_method: PaymentMethod
     delivery_fee_payer: DeliveryFeePayer | None = None
     cod_amount_pesewas: int = Field(default=0, ge=0)
-    # Slice 8 (PENDING-ABDUL D4): optional declared-value protection,
+    # Slice 8 (decision D4 (settled 2026-12-23)): optional declared-value protection,
     # priced at quote time (3% of declared value, min GH₵5 by default).
     declared_value_protection: bool = False
     leave_at_door: bool = False

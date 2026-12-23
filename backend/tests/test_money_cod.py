@@ -1,7 +1,7 @@
 """Money/COD (slice 7): ledger, prepaid guard, COD, fees, payouts.
 
-PENDING-ABDUL D4/D6/D9 recommended defaults are asserted as config so
-Abdul's decision changing them is a deliberate, visible test change.
+D4/D6/D9 settled 2026-12-23 (recommended package); the defaults are
+asserted as config so changing them is a deliberate, visible test change.
 """
 
 from collections.abc import Generator
@@ -277,21 +277,21 @@ def _open_collection(
     return collection
 
 
-# --- Config defaults (PENDING-ABDUL) ---------------------------------------
+# --- Config defaults (D4/D6/D9 settled 2026-12-23) ------------------------
 
 
 def test_pending_decision_defaults_are_recommended_values():
     config = MoneyConfig.from_settings(Settings())
-    # D4 recommended
+    # D4 settled (recommended package)
     assert config.liability_max_declared_pesewas == 50000
     assert config.liability_included_cover_pesewas == 25000
     assert config.liability_protection_rate_bps == 300
     assert config.claims_reserve_per_order_pesewas == 50
-    # D6 recommended: no surge, multiplier 1.0
+    # D6 settled: no surge, multiplier 1.0
     assert config.surge_enabled is False
     assert config.surge_multiplier == 1.0
     assert config.surge_max_multiplier == 1.25
-    # D9 recommended
+    # D9 settled (recommended package)
     assert config.cod_cash_max_per_order_pesewas == 50000
     assert config.cod_rider_cash_cap_pesewas == 100000
     assert config.cod_fee_pesewas == 200

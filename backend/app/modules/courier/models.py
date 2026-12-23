@@ -6,11 +6,12 @@ was computed with. Confirming a quote creates exactly one courier order
 and one delivery task (slice 2) in SEARCHING; the order mirrors the task
 status for listing. Money is integer pesewas throughout.
 
-Slice 7 (money) records the cash-COD fee on quote/order (PENDING-ABDUL
-D9 recommended GH₵2.00, split rider/platform) and enforces the D4/D9
-recommended caps as config defaults until Abdul decides. Slice 8
+Slice 7 (money) records the cash-COD fee on quote/order (decision D9,
+settled 2026-12-23: GH₵2.00, split rider/platform) and enforces the
+D4/D9 caps as config defaults. Slice 8
 (claims) adds optional declared-value protection selection/fee
-(PENDING-ABDUL D4: 3% min GH₵5, acceptance to GH₵2,000 when protected)
+(decision D4, settled 2026-12-23: 3% min GH₵5, acceptance to
+GH₵2,000 when protected)
 so the claims cover cap has a recorded source of truth; it is called
 "declared-value protection", never insurance (brief's regulatory note).
 """
@@ -120,7 +121,7 @@ class CourierQuote(Base):
     declared_value_pesewas: Mapped[int] = mapped_column(
         Integer, nullable=False, server_default="0"
     )
-    # Slice 8: optional declared-value protection (PENDING-ABDUL D4).
+    # Slice 8: optional declared-value protection (decision D4 (settled 2026-12-23)).
     protection_selected: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=text("false")
     )
@@ -156,7 +157,7 @@ class CourierQuote(Base):
     cod_amount_pesewas: Mapped[int] = mapped_column(
         Integer, nullable=False, server_default="0"
     )
-    # Slice 7: cash-COD fee (PENDING-ABDUL D9); 0 for COD_MOMO/prepaid.
+    # Slice 7: cash-COD fee (decision D9 (settled 2026-12-23)); 0 for COD_MOMO/prepaid.
     cod_fee_pesewas: Mapped[int] = mapped_column(
         Integer, nullable=False, server_default="0"
     )

@@ -7,8 +7,8 @@ charge, refund and payout batch each carry a unique idempotency key,
 and replaying a movement returns the recorded result without posting
 again. Webhook replays therefore never double-credit.
 
-PENDING-ABDUL: D4/D6/D9 values come from ``MoneyConfig`` (brief's
-recommended defaults, env-overridable) until Abdul decides.
+D4/D6/D9 settled 2026-12-23 (recommended package): values come from
+``MoneyConfig`` as env-overridable config defaults.
 """
 
 from dataclasses import dataclass
@@ -256,7 +256,7 @@ def _pricing_from_snapshot(quote: CourierQuote) -> PricingConfig:
 def _claims_levy_lines(
     config: MoneyConfig, platform_share_pesewas: int
 ) -> list[EntryLine]:
-    """PENDING-ABDUL D4: GH₵0.50/order reserve levy from platform take."""
+    """decision D4 (settled 2026-12-23): GH₵0.50/order reserve levy from platform take."""
     levy = min(config.claims_reserve_per_order_pesewas, platform_share_pesewas)
     if levy <= 0:
         return []
@@ -277,7 +277,7 @@ def _fee_split_lines(
     """Credits for the delivery fee (+ cash-COD fee when recipient-pays).
 
     Rider share is the quote's snapshotted estimate (85%, min GH₵14);
-    the platform keeps the remainder. COD fee split is PENDING-ABDUL D9.
+    the platform keeps the remainder. COD fee split is decision D9 (settled 2026-12-23).
     """
     fee = order.delivery_fee_pesewas
     rider_share = quote.rider_earnings_estimate_pesewas
@@ -377,7 +377,7 @@ def prepaid_intent_for_order(
 ) -> PaymentIntent:
     """Intent for the prepaid delivery fee (sender pays before search).
 
-    Slice 8: a bought declared-value protection fee (PENDING-ABDUL D4)
+    Slice 8: a bought declared-value protection fee (decision D4 (settled 2026-12-23))
     is sender-paid at booking, so it rides on the same prepaid intent
     into escrow and is earned into the claims reserve at settlement;
     a pre-pickup cancel/no-rider refund returns it with the fee.
@@ -573,7 +573,7 @@ def assert_prepaid_captured(order: CourierOrder) -> None:
         )
 
 
-# --- COD state: outstanding, caps, probation (PENDING-ABDUL D9) ----------
+# --- COD state: outstanding, caps, probation (decision D9 (settled 2026-12-23)) ----------
 
 
 @dataclass
@@ -689,7 +689,7 @@ def _remit_due_at(
     collected_at: datetime, *, cap_hit: bool, config: MoneyConfig
 ) -> datetime:
     """Same day by the deadline (Accra = UTC), or within N hours of the
-    cap being hit, whichever is earlier (PENDING-ABDUL D9)."""
+    cap being hit, whichever is earlier (decision D9 (settled 2026-12-23))."""
     hour, minute = (int(part) for part in config.cod_remit_deadline_time.split(":"))
     deadline = datetime.combine(
         collected_at.date(), time(hour, minute), tzinfo=UTC
@@ -919,7 +919,7 @@ def settle_delivery_fee(
     posting, so only a bought protection fee settles there. Sender-pays
     COD draws on escrow when the sender prepaid the fee by intent, else
     a receivable (invoiced to wallet/next order, design §5). Slice 8:
-    the protection fee (PENDING-ABDUL D4) is earned into the claims
+    the protection fee (decision D4 (settled 2026-12-23)) is earned into the claims
     reserve, funding the cover it bought.
     """
     now = now or datetime.now(UTC)

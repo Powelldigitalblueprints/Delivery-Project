@@ -1,8 +1,8 @@
 """Claims service (design §5 liability, §8 slice 8).
 
-PENDING-ABDUL D4: caps, window and reserve values come from
-``MoneyConfig`` (brief's recommended defaults, env-overridable) until
-Abdul decides. Rules implemented:
+Decision D4 settled 2026-12-23 (recommended package): caps, window
+and reserve values come from ``MoneyConfig`` (env-overridable).
+Rules implemented:
 
 - The sender claims, once per order, for DAMAGE or LOSS, with photo
   evidence references, within the claim window (default 3 business
@@ -214,7 +214,7 @@ def submit_claim(
         raise ClaimWindowExpired(
             f"Claim window closed at {deadline.isoformat()} "
             f"({config.claim_window_business_days} business days after "
-            "delivery/return, PENDING-ABDUL D4)"
+            "delivery/return, decision D4 (settled 2026-12-23))"
         )
 
     quote = db.get(CourierQuote, order.quote_id)

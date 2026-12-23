@@ -1,8 +1,9 @@
 """Damage/loss claims (design §5 liability, §8 slice 8).
 
 One claim per courier order, filed by the sender. Caps, the claim
-window and the reserve levy are PENDING-ABDUL decision D4 values from
-``MoneyConfig`` (brief's recommended defaults, env-overridable); the
+window and the reserve levy are decision D4 values (settled
+2026-12-23, recommended package) from ``MoneyConfig``
+(env-overridable); the
 claim row snapshots the declared value, protection selection, cover
 cap and delivery fee it was assessed under so a later config change
 never rewrites a filed claim. Money is integer pesewas.
@@ -109,7 +110,7 @@ class Claim(Base):
     # Proven loss/damage value asserted by the claimant; approval is
     # capped at min(claimed, cover cap) — declared value binds both ways.
     claimed_amount_pesewas: Mapped[int] = mapped_column(Integer, nullable=False)
-    # Snapshots assessed under (PENDING-ABDUL D4 config at filing time).
+    # Snapshots assessed under (decision D4 (settled 2026-12-23) config at filing time).
     declared_value_pesewas: Mapped[int] = mapped_column(Integer, nullable=False)
     protection_selected: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=text("false")
@@ -124,7 +125,7 @@ class Claim(Base):
     evidence_photo_keys: Mapped[list] = mapped_column(JSONVariant, nullable=False)
     proof_of_value_key: Mapped[str | None] = mapped_column(String(512))
     # Window anchor: delivery/return timestamp the 3-business-day
-    # window (PENDING-ABDUL D4) was measured from, plus its deadline.
+    # window (decision D4 (settled 2026-12-23)) was measured from, plus its deadline.
     window_anchor_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
     )
