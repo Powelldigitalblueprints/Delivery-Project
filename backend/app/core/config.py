@@ -50,6 +50,17 @@ class Settings(BaseSettings):
     # otp_pepper when unset; confirm refuses to run without either.
     delivery_code_pepper: str | None = None
 
+    # Dispatch (slice 4, decision D5 settled 2026-12-23): sequential
+    # offers, 25-second offer expiry, search rings widening 2/4/7 km,
+    # 10-minute no-rider expiry. No surge (D6) and no COD-amount gating
+    # (D9) in v1. All values are config, changeable without code.
+    dispatch_offer_expiry_seconds: int = 25
+    dispatch_ring_radii_m: list[int] = [2000, 4000, 7000]
+    dispatch_search_timeout_seconds: int = 600
+    dispatch_location_freshness_seconds: int = 60
+    dispatch_location_history_throttle_seconds: int = 30
+    dispatch_sweep_batch_size: int = 100
+
     @field_validator("api_v1_prefix")
     @classmethod
     def normalise_api_prefix(cls, value: str) -> str:

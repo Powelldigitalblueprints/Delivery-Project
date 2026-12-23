@@ -5,18 +5,21 @@ exactly one delivery task; dispatch, tracking, PIN, COD collection and rider
 payout operate on the task. ``source_id`` therefore has no foreign key yet:
 the courier order table arrives in slice 3 and the marketplace order later.
 
-Coordinates are plain snapshot columns for now. PostGIS geography columns
-and the GiST indexes are deferred to the dispatch slice (slice 4), which is
-also when the Postgres-backed test lane lands (design §10).
+Coordinates are plain snapshot columns; slice 4 adds a PostGIS
+``pickup_geography`` generated column (migration 0010) for dispatch
+candidate search, mapped as server-generated with a string variant on
+SQLite so unit tests stay portable.
 """
 
 from datetime import datetime
 from uuid import UUID
 
+from geoalchemy2 import Geography
 from sqlalchemy import (
     JSON,
     CheckConstraint,
     DateTime,
+    FetchedValue,
     ForeignKey,
     Index,
     Integer,
@@ -97,6 +100,14 @@ class DeliveryTask(Base):
     pickup_address_text: Mapped[str | None] = mapped_column(String(480))
     pickup_latitude: Mapped[float | None] = mapped_column(Numeric(9, 6))
     pickup_longitude: Mapped[float | None] = mapped_column(Numeric(9, 6))
+    # Generated from the pickup snapshot on PostgreSQL (migration 0010);
+    # never written by the ORM.
+    pickup_geography = mapped_column(
+        Geography(geometry_type="POINT", srid=4326, spatial_index=False).with_variant(
+            String(255), "sqlite"
+        ),
+        server_default=FetchedValue(),
+    )
     dropoff_address_text: Mapped[str | None] = mapped_column(String(480))
     dropoff_latitude: Mapped[float | None] = mapped_column(Numeric(9, 6))
     dropoff_longitude: Mapped[float | None] = mapped_column(Numeric(9, 6))
