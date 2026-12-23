@@ -1,0 +1,358 @@
+"""Courier quote + confirm service (design §1, §2, §5).
+
+Callers own the transaction: this module flushes but never commits,
+matching the delivery task service. Confirm creates the order, generates
+the pickup code + delivery PIN (hashed at rest, PIN on every payment
+method), creates the delivery task and moves it DRAFT_QUOTE -> SEARCHING,
+and enqueues the recipient PIN SMS in the same transaction when SMS
+encryption is configured. No payment is processed here (slice 7) and no
+dispatch happens here (slice 4).
+"""
+
+import secrets
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from uuid import UUID, uuid4
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.modules.courier.codes import (
+    PURPOSE_DELIVERY_PIN,
+    PURPOSE_PICKUP_CODE,
+    generate_code,
+    hash_code,
+)
+from app.modules.courier.models import CourierOrder, CourierQuote
+from app.modules.courier.pricing import (
+    DistanceProvider,
+    HaversineRoadFactorProvider,
+    PricingConfig,
+    compute_delivery_fee_pesewas,
+    compute_rider_earnings_pesewas,
+)
+from app.modules.courier.schemas import CourierQuoteCreate
+from app.modules.deliveries.service import create_delivery_task, transition
+from app.modules.deliveries.state_machine import ActorType, DeliveryStatus
+from app.modules.identity.models import User
+from app.modules.identity.notifications import enqueue_sms
+from app.modules.identity.phone_numbers import (
+    InvalidPhoneNumber,
+    normalize_ghana_mobile_number,
+)
+
+# Unambiguous alphabet for spoken references (no 0/O, 1/I/L).
+_REFERENCE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+
+
+class CourierError(Exception):
+    """Base error with a stable machine code for the API layer (design §6)."""
+
+    code = "COURIER_ERROR"
+    status_code = 422
+
+
+class QuoteNotFound(CourierError):
+    code = "QUOTE_NOT_FOUND"
+    status_code = 404
+
+
+class OrderNotFound(CourierError):
+    code = "ORDER_NOT_FOUND"
+    status_code = 404
+
+
+class QuoteExpired(CourierError):
+    code = "QUOTE_EXPIRED"
+    status_code = 409
+
+
+class QuoteAlreadyConfirmed(CourierError):
+    code = "QUOTE_ALREADY_CONFIRMED"
+    status_code = 409
+
+
+class InvalidPhone(CourierError):
+    code = "INVALID_PHONE"
+    status_code = 422
+
+
+def _normalize_phone(value: str) -> str:
+    try:
+        return normalize_ghana_mobile_number(value)
+    except InvalidPhoneNumber as exc:
+        raise InvalidPhone(str(exc)) from exc
+
+
+def create_quote(
+    db: Session,
+    *,
+    customer: User,
+    payload: CourierQuoteCreate,
+    config: PricingConfig,
+    distance_provider: DistanceProvider | None = None,
+    now: datetime | None = None,
+) -> CourierQuote:
+    """Price a courier request and store the immutable quote snapshot."""
+    now = now or datetime.now(UTC)
+    provider = distance_provider or HaversineRoadFactorProvider(config.road_factor)
+    estimate = provider.estimate(
+        pickup_latitude=payload.pickup.latitude,
+        pickup_longitude=payload.pickup.longitude,
+        dropoff_latitude=payload.dropoff.latitude,
+        dropoff_longitude=payload.dropoff.longitude,
+    )
+    delivery_fee = compute_delivery_fee_pesewas(estimate.distance_m, config)
+    rider_earnings = compute_rider_earnings_pesewas(delivery_fee, config)
+    total_collectable = payload.cod_amount_pesewas + (
+        delivery_fee if payload.delivery_fee_payer == "RECIPIENT" else 0
+    )
+    quote = CourierQuote(
+        id=uuid4(),
+        customer_user_id=customer.id,
+        status="QUOTED",
+        sender_name=payload.sender_name,
+        sender_phone_e164=_normalize_phone(payload.sender_phone),
+        recipient_name=payload.recipient_name,
+        recipient_phone_e164=_normalize_phone(payload.recipient_phone),
+        pickup_address_text=payload.pickup.address_text,
+        pickup_area=payload.pickup.area,
+        pickup_city=payload.pickup.city,
+        pickup_landmark=payload.pickup.landmark,
+        pickup_ghana_post_gps=payload.pickup.ghana_post_gps,
+        pickup_latitude=Decimal(str(payload.pickup.latitude)),
+        pickup_longitude=Decimal(str(payload.pickup.longitude)),
+        dropoff_address_text=payload.dropoff.address_text,
+        dropoff_area=payload.dropoff.area,
+        dropoff_city=payload.dropoff.city,
+        dropoff_landmark=payload.dropoff.landmark,
+        dropoff_ghana_post_gps=payload.dropoff.ghana_post_gps,
+        dropoff_latitude=Decimal(str(payload.dropoff.latitude)),
+        dropoff_longitude=Decimal(str(payload.dropoff.longitude)),
+        package_category=payload.package.category,
+        package_description=payload.package.description,
+        package_weight_kg=Decimal(str(payload.package.weight_kg)),
+        package_size_band=payload.package.size_band,
+        declared_value_pesewas=payload.package.declared_value_pesewas,
+        package_fragile=payload.package.fragile,
+        package_photo_key=payload.package.photo_key,
+        attestation_version=payload.package.attestation_version,
+        attested_at=now,
+        leave_at_door=payload.leave_at_door,
+        leave_at_door_instruction=payload.leave_at_door_instruction,
+        leave_at_door_consented_at=now if payload.leave_at_door else None,
+        straight_line_m=estimate.straight_line_m,
+        distance_m=estimate.distance_m,
+        distance_source=estimate.source,
+        pricing_snapshot=config.snapshot(),
+        delivery_fee_pesewas=delivery_fee,
+        rider_earnings_estimate_pesewas=rider_earnings,
+        cod_amount_pesewas=payload.cod_amount_pesewas,
+        total_collectable_pesewas=total_collectable,
+        currency="GHS",
+        payment_method=payload.payment_method,
+        delivery_fee_payer=payload.delivery_fee_payer,
+        quoted_at=now,
+        expires_at=now + timedelta(seconds=config.quote_ttl_seconds),
+        created_at=now,
+        updated_at=now,
+    )
+    db.add(quote)
+    db.flush()
+    return quote
+
+
+def _generate_reference(db: Session) -> str:
+    for _ in range(20):
+        reference = "PD-" + "".join(
+            secrets.choice(_REFERENCE_ALPHABET) for _ in range(6)
+        )
+        exists = db.scalar(
+            select(CourierOrder.id).where(CourierOrder.reference == reference)
+        )
+        if exists is None:
+            return reference
+    raise CourierError("Could not allocate an order reference")
+
+
+@dataclass
+class ConfirmResult:
+    order: CourierOrder
+    quote: CourierQuote
+    # Plain codes exist only on the first confirm; replays return None.
+    pickup_code: str | None
+    delivery_pin: str | None
+    replayed: bool
+
+
+def confirm_order(
+    db: Session,
+    *,
+    customer: User,
+    quote_id: UUID,
+    pepper: str,
+    sms_encryption_key: str | None = None,
+    idempotency_key: str | None = None,
+    now: datetime | None = None,
+) -> ConfirmResult:
+    """Confirm a quote into an order + SEARCHING delivery task.
+
+    Idempotent on (customer, idempotency_key): a replay returns the
+    recorded order without regenerating codes or re-sending the PIN SMS.
+    """
+    now = now or datetime.now(UTC)
+
+    if idempotency_key is not None:
+        existing = db.scalar(
+            select(CourierOrder).where(
+                CourierOrder.customer_user_id == customer.id,
+                CourierOrder.confirm_idempotency_key == idempotency_key,
+            )
+        )
+        if existing is not None:
+            quote = db.get(CourierQuote, existing.quote_id)
+            return ConfirmResult(existing, quote, None, None, replayed=True)
+
+    quote = db.scalar(
+        select(CourierQuote).where(
+            CourierQuote.id == quote_id,
+            CourierQuote.customer_user_id == customer.id,
+        )
+    )
+    if quote is None:
+        raise QuoteNotFound("Quote not found")
+    if quote.status == "CONFIRMED":
+        raise QuoteAlreadyConfirmed("This quote has already been confirmed")
+    expires_at = quote.expires_at
+    if expires_at.tzinfo is None:  # SQLite drops tzinfo; stored values are UTC.
+        expires_at = expires_at.replace(tzinfo=UTC)
+    if now >= expires_at:
+        raise QuoteExpired("This quote has expired; request a new quote")
+
+    reference = _generate_reference(db)
+    pickup_code = generate_code()
+    delivery_pin = generate_code()
+    order = CourierOrder(
+        id=uuid4(),
+        reference=reference,
+        customer_user_id=customer.id,
+        quote_id=quote.id,
+        # Placeholder until the task exists; replaced below before flush
+        # of the order row itself is required by the FK. The task is
+        # created first in practice via source_id=order.id.
+        delivery_task_id=uuid4(),
+        status=DeliveryStatus.SEARCHING.value,
+        payment_method=quote.payment_method,
+        payment_state=(
+            "AWAITING_PREPAYMENT"
+            if quote.payment_method == "MOMO_PREPAID"
+            else "COD_DUE_ON_DELIVERY"
+        ),
+        delivery_fee_pesewas=quote.delivery_fee_pesewas,
+        cod_amount_pesewas=quote.cod_amount_pesewas,
+        total_collectable_pesewas=quote.total_collectable_pesewas,
+        currency=quote.currency,
+        pickup_code_hash=hash_code(
+            pickup_code,
+            purpose=PURPOSE_PICKUP_CODE,
+            order_reference=reference,
+            pepper=pepper,
+        ),
+        delivery_pin_hash=hash_code(
+            delivery_pin,
+            purpose=PURPOSE_DELIVERY_PIN,
+            order_reference=reference,
+            pepper=pepper,
+        ),
+        codes_generated_at=now,
+        confirm_idempotency_key=idempotency_key,
+        confirmed_at=now,
+        created_at=now,
+        updated_at=now,
+    )
+
+    task = create_delivery_task(
+        db,
+        source_type="COURIER",
+        source_id=order.id,
+        pickup_address_text=_snapshot_text(
+            quote.pickup_address_text, quote.pickup_area, quote.pickup_city
+        ),
+        pickup_latitude=Decimal(str(quote.pickup_latitude)),
+        pickup_longitude=Decimal(str(quote.pickup_longitude)),
+        dropoff_address_text=_snapshot_text(
+            quote.dropoff_address_text, quote.dropoff_area, quote.dropoff_city
+        ),
+        dropoff_latitude=Decimal(str(quote.dropoff_latitude)),
+        dropoff_longitude=Decimal(str(quote.dropoff_longitude)),
+        actor_type=ActorType.SENDER,
+        actor_user_id=customer.id,
+        now=now,
+    )
+    order.delivery_task_id = task.id
+    db.add(order)
+    db.flush()
+
+    transition(
+        db,
+        task,
+        DeliveryStatus.SEARCHING,
+        actor_type=ActorType.SENDER,
+        actor_user_id=customer.id,
+        idempotency_key=f"courier-confirm:{order.id}",
+        metadata={"order_reference": reference, "quote_id": str(quote.id)},
+        now=now,
+    )
+
+    quote.status = "CONFIRMED"
+    quote.confirmed_at = now
+    quote.confirmed_order_id = order.id
+    quote.updated_at = now
+
+    if sms_encryption_key:
+        enqueue_sms(
+            db,
+            recipient=quote.recipient_phone_e164,
+            message=(
+                f"Project Delivery: {quote.sender_name} is sending you a package "
+                f"({reference}). Your delivery PIN is {delivery_pin}. "
+                "Give it to the rider only when you receive your package."
+            ),
+            encryption_key=sms_encryption_key,
+            now=now,
+        )
+        order.pin_sms_enqueued = True
+
+    db.flush()
+    return ConfirmResult(order, quote, pickup_code, delivery_pin, replayed=False)
+
+
+def _snapshot_text(address_text: str, area: str, city: str) -> str:
+    return f"{address_text}, {area}, {city}"[:480]
+
+
+def get_owned_order(
+    db: Session, *, customer: User, order_id: UUID
+) -> tuple[CourierOrder, CourierQuote]:
+    order = db.scalar(
+        select(CourierOrder).where(
+            CourierOrder.id == order_id,
+            CourierOrder.customer_user_id == customer.id,
+        )
+    )
+    if order is None:
+        raise OrderNotFound("Order not found")
+    return order, db.get(CourierQuote, order.quote_id)
+
+
+def list_owned_orders(
+    db: Session, *, customer: User, limit: int = 50
+) -> list[tuple[CourierOrder, CourierQuote]]:
+    orders = db.scalars(
+        select(CourierOrder)
+        .where(CourierOrder.customer_user_id == customer.id)
+        .order_by(CourierOrder.created_at.desc())
+        .limit(limit)
+    ).all()
+    return [(order, db.get(CourierQuote, order.quote_id)) for order in orders]
