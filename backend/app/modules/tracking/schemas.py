@@ -1,0 +1,74 @@
+"""Tracking response schemas (design §4, §6; slice 6).
+
+Exposure discipline: the recipient share-link view carries status,
+dropoff area/city, rider first name + vehicle, live position only
+while the delivery is active, and an ETA estimate. It never carries
+phone numbers, street addresses, pickup details, package contents or
+money. The sender view adds pickup/dropoff areas and proof type, but
+still no rider phone (D7 reveal stays in the job flow, logged).
+"""
+
+from datetime import datetime
+from uuid import UUID
+
+from pydantic import BaseModel
+
+
+class TrackingRider(BaseModel):
+    first_name: str
+    vehicle_type: str | None
+    vehicle_colour: str | None
+    vehicle_registration: str | None
+
+
+class TrackingPosition(BaseModel):
+    latitude: float
+    longitude: float
+    accuracy_m: int | None
+    recorded_at: datetime
+    # Seconds since the rider app last reported; clients must show a
+    # "last updated" age instead of pretending the dot is live.
+    age_seconds: int
+    is_stale: bool
+
+
+class TrackingTimelineEvent(BaseModel):
+    status: str
+    at: datetime
+
+
+class RecipientTrackingResponse(BaseModel):
+    reference: str
+    status: str
+    is_terminal: bool
+    dropoff_area: str
+    dropoff_city: str
+    rider: TrackingRider | None
+    position: TrackingPosition | None
+    # Straight-line x road-factor estimate at an assumed average speed
+    # (D8: no routing provider yet); null when it cannot be estimated
+    # honestly (no rider, no fresh-enough position, terminal).
+    eta_minutes: int | None
+    eta_target: str | None  # PICKUP | DROPOFF | RETURN_PICKUP
+    timeline: list[TrackingTimelineEvent]
+    delivered_at: datetime | None
+    updated_at: datetime
+
+
+class SenderTrackingResponse(RecipientTrackingResponse):
+    order_id: UUID
+    task_id: UUID
+    pickup_area: str
+    pickup_city: str
+    proof_type: str | None
+    share_link_expires_at: datetime | None
+
+
+class ShareLinkResponse(BaseModel):
+    order_id: UUID
+    task_id: UUID
+    # Plain token and URL are returned exactly once, at create/rotate.
+    token: str
+    tracking_url: str | None
+    expires_at: datetime
+    created_at: datetime

@@ -163,5 +163,8 @@ class CourierOrderResponse(BaseModel):
     # Reads and idempotent replays always return null here.
     pickup_code: str | None = None
     delivery_pin: str | None = None
+    # Slice 6 recipient tracking link; plain token once, at confirm.
+    tracking_token: str | None = None
+    tracking_url: str | None = None
     confirmed_at: datetime
     created_at: datetime

@@ -28,6 +28,7 @@ from app.modules.courier.service import (
 )
 from app.modules.identity.dependencies import get_current_user
 from app.modules.identity.models import User
+from app.modules.tracking.service import TrackingConfig
 
 router = APIRouter(prefix="/courier", tags=["courier"])
 
@@ -65,6 +66,8 @@ def _order_response(
     *,
     pickup_code: str | None = None,
     delivery_pin: str | None = None,
+    tracking_token: str | None = None,
+    tracking_url: str | None = None,
 ) -> CourierOrderResponse:
     return CourierOrderResponse(
         id=order.id,
@@ -82,6 +85,8 @@ def _order_response(
         pin_sms_enqueued=order.pin_sms_enqueued,
         pickup_code=pickup_code,
         delivery_pin=delivery_pin,
+        tracking_token=tracking_token,
+        tracking_url=tracking_url,
         confirmed_at=order.confirmed_at,
         created_at=order.created_at,
     )
@@ -137,6 +142,7 @@ def confirm_courier_order(
             pepper=pepper,
             sms_encryption_key=settings.notification_encryption_key,
             idempotency_key=idempotency_key,
+            tracking_config=TrackingConfig.from_settings(settings),
         )
     except CourierError as error:
         db.rollback()
@@ -148,6 +154,8 @@ def confirm_courier_order(
         result.quote,
         pickup_code=result.pickup_code,
         delivery_pin=result.delivery_pin,
+        tracking_token=result.tracking_token,
+        tracking_url=result.tracking_url,
     )
 
 

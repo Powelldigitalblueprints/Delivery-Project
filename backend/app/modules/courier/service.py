@@ -5,8 +5,10 @@ matching the delivery task service. Confirm creates the order, generates
 the pickup code + delivery PIN (hashed at rest, PIN on every payment
 method), creates the delivery task and moves it DRAFT_QUOTE -> SEARCHING,
 and enqueues the recipient PIN SMS in the same transaction when SMS
-encryption is configured. No payment is processed here (slice 7) and no
-dispatch happens here (slice 4).
+encryption is configured. Slice 6 adds the recipient tracking share
+link at confirm (hashed at rest, plain token returned once and put in
+the PIN SMS when a public base URL is configured). No payment is
+processed here (slice 7) and no dispatch happens here (slice 4).
 """
 
 import secrets
@@ -40,6 +42,11 @@ from app.modules.identity.notifications import enqueue_sms
 from app.modules.identity.phone_numbers import (
     InvalidPhoneNumber,
     normalize_ghana_mobile_number,
+)
+from app.modules.tracking.service import (
+    TrackingConfig,
+    create_share_link,
+    tracking_url,
 )
 
 # Unambiguous alphabet for spoken references (no 0/O, 1/I/L).
@@ -184,6 +191,9 @@ class ConfirmResult:
     pickup_code: str | None
     delivery_pin: str | None
     replayed: bool
+    # Slice 6: plain tracking token/URL, first confirm only.
+    tracking_token: str | None = None
+    tracking_url: str | None = None
 
 
 def confirm_order(
@@ -194,6 +204,7 @@ def confirm_order(
     pepper: str,
     sms_encryption_key: str | None = None,
     idempotency_key: str | None = None,
+    tracking_config: TrackingConfig | None = None,
     now: datetime | None = None,
 ) -> ConfirmResult:
     """Confirm a quote into an order + SEARCHING delivery task.
@@ -305,6 +316,17 @@ def confirm_order(
         now=now,
     )
 
+    tracking_config = tracking_config or TrackingConfig()
+    _link, tracking_token = create_share_link(
+        db,
+        task=task,
+        order=order,
+        created_by_user_id=customer.id,
+        config=tracking_config,
+        now=now,
+    )
+    share_url = tracking_url(tracking_config, tracking_token)
+
     quote.status = "CONFIRMED"
     quote.confirmed_at = now
     quote.confirmed_order_id = order.id
@@ -318,6 +340,7 @@ def confirm_order(
                 f"Project Delivery: {quote.sender_name} is sending you a package "
                 f"({reference}). Your delivery PIN is {delivery_pin}. "
                 "Give it to the rider only when you receive your package."
+                + (f" Track it here: {share_url}" if share_url else "")
             ),
             encryption_key=sms_encryption_key,
             now=now,
@@ -325,7 +348,15 @@ def confirm_order(
         order.pin_sms_enqueued = True
 
     db.flush()
-    return ConfirmResult(order, quote, pickup_code, delivery_pin, replayed=False)
+    return ConfirmResult(
+        order,
+        quote,
+        pickup_code,
+        delivery_pin,
+        replayed=False,
+        tracking_token=tracking_token,
+        tracking_url=share_url,
+    )
 
 
 def _snapshot_text(address_text: str, area: str, city: str) -> str:

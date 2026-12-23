@@ -23,7 +23,11 @@ def run_forever(poll_seconds: float = 2.0) -> None:
     while True:
         try:
             with session_factory() as db:
-                counts = sweep(db, config=config)
+                counts = sweep(
+                    db,
+                    config=config,
+                    sms_encryption_key=settings.notification_encryption_key,
+                )
                 db.commit()
             if counts["offered"] or counts["expired_no_rider"] or counts["cancelled"]:
                 logger.info("Dispatch sweep: %s", counts)
