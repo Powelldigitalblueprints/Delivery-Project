@@ -1,0 +1,722 @@
+"""Dispatch service: eligibility, sequential offers, accept/decline (slice 4).
+
+Decision D5 (Abdul, 2026-12-23): sequential offers (one rider at a time),
+25-second offer expiry, search rings widening 2/4/7 km, 10-minute
+no-rider expiry — all config (``DispatchConfig`` from settings). Rings
+widen by availability: the offer goes to the best eligible rider in the
+smallest ring that has one, so a customer never waits out a ring timer
+when nobody is inside it. Ranking is nearest-first with a fairness
+tie-break (longest idle first among near-equal distances).
+
+Candidate search uses PostGIS ``ST_DWithin``/``ST_Distance`` on
+PostgreSQL and haversine in Python elsewhere (SQLite unit tests); the
+eligibility filters are identical SQL in both paths.
+
+The sweep is DB-driven (no Redis in v1, flagged in the PR): a worker
+polls ``sweep`` like the notification outbox worker. Callers own the
+transaction — this module flushes but never commits. Errors that must
+persist their side effects (expiring an offer and cascading to the next
+rider before answering 409) carry ``persist_changes = True``; the API
+layer commits before returning those errors.
+
+Out of scope by slice: rider job flow after accept (5), tracking (6),
+money/COD (7). No surge (D6, unbuilt) and no COD-amount gating of
+dispatch (D9 undecided). Document-expiry and vehicle-capacity matching
+are not eligibility gates yet — approval (slice 1) is the document gate,
+and vehicles carry no capacity fields (design §10).
+"""
+
+import math
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from uuid import UUID, uuid4
+
+from sqlalchemy import exists, func, select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.core.config import Settings
+from app.modules.courier.models import CourierOrder
+from app.modules.deliveries.models import DeliveryTask
+from app.modules.deliveries.service import (
+    DeliveryError,
+    transition,
+)
+from app.modules.deliveries.state_machine import (
+    ACTIVE_ASSIGNMENT_STATUSES,
+    ActorType,
+    DeliveryStatus,
+)
+from app.modules.dispatch.models import DispatchOffer, RiderAvailability, RiderLocation
+from app.modules.riders.models import RiderProfile, RiderVehicle
+
+# Distances within this bucket count as near-equal for the idle tie-break.
+_FAIRNESS_BUCKET_M = 250
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+
+
+@dataclass(frozen=True)
+class DispatchConfig:
+    offer_expiry_seconds: int = 25
+    ring_radii_m: tuple[int, ...] = (2000, 4000, 7000)
+    search_timeout_seconds: int = 600
+    location_freshness_seconds: int = 60
+    location_history_throttle_seconds: int = 30
+    sweep_batch_size: int = 100
+
+    @classmethod
+    def from_settings(cls, settings: Settings) -> "DispatchConfig":
+        return cls(
+            offer_expiry_seconds=settings.dispatch_offer_expiry_seconds,
+            ring_radii_m=tuple(sorted(settings.dispatch_ring_radii_m)),
+            search_timeout_seconds=settings.dispatch_search_timeout_seconds,
+            location_freshness_seconds=settings.dispatch_location_freshness_seconds,
+            location_history_throttle_seconds=(
+                settings.dispatch_location_history_throttle_seconds
+            ),
+            sweep_batch_size=settings.dispatch_sweep_batch_size,
+        )
+
+
+class DispatchError(Exception):
+    """Base error with a stable machine code for the API layer (design §6)."""
+
+    code = "DISPATCH_ERROR"
+    status_code = 422
+    # True when the error path deliberately changed state (offer expiry /
+    # cancellation + cascade) that must be committed before responding.
+    persist_changes = False
+
+
+class OfferNotFound(DispatchError):
+    code = "OFFER_NOT_FOUND"
+    status_code = 404
+
+
+class OfferExpired(DispatchError):
+    code = "OFFER_EXPIRED"
+    status_code = 409
+    persist_changes = True
+
+
+class OfferTaken(DispatchError):
+    """The task was claimed or the rider already holds an active delivery."""
+
+    code = "OFFER_TAKEN"
+    status_code = 409
+    persist_changes = True
+
+
+class OfferNotLive(DispatchError):
+    code = "OFFER_NOT_LIVE"
+    status_code = 409
+
+
+class RiderNotEligible(DispatchError):
+    code = "RIDER_NOT_ELIGIBLE"
+    status_code = 409
+
+
+def _aware(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+
+
+def _haversine_m(lat1: float, lng1: float, lat2: float, lng2: float) -> int:
+    phi1, phi2 = math.radians(lat1), math.radians(lat2)
+    delta_phi = math.radians(lat2 - lat1)
+    delta_lambda = math.radians(lng2 - lng1)
+    haversine = (
+        math.sin(delta_phi / 2) ** 2
+        + math.cos(phi1) * math.cos(phi2) * math.sin(delta_lambda / 2) ** 2
+    )
+    return round(2 * 6_371_000 * math.asin(min(1.0, math.sqrt(haversine))))
+
+
+def _mirror_order_status(db: Session, task: DeliveryTask) -> None:
+    """Keep the courier order's status mirror in step with the task."""
+    db.execute(
+        update(CourierOrder)
+        .where(CourierOrder.delivery_task_id == task.id)
+        .values(status=task.status)
+    )
+
+
+def _availability(db: Session, rider_id: UUID) -> RiderAvailability | None:
+    return db.get(RiderAvailability, rider_id)
+
+
+def _get_or_create_availability(
+    db: Session, rider_id: UUID, now: datetime
+) -> RiderAvailability:
+    availability = _availability(db, rider_id)
+    if availability is None:
+        availability = RiderAvailability(
+            rider_id=rider_id, is_online=False, created_at=now, updated_at=now
+        )
+        db.add(availability)
+        db.flush()
+    return availability
+
+
+def _has_active_delivery(db: Session, rider_id: UUID) -> bool:
+    return bool(
+        db.scalar(
+            select(
+                exists().where(
+                    DeliveryTask.assigned_rider_id == rider_id,
+                    DeliveryTask.status.in_(
+                        [status.value for status in ACTIVE_ASSIGNMENT_STATUSES]
+                    ),
+                )
+            )
+        )
+    )
+
+
+def set_availability(
+    db: Session,
+    *,
+    rider: RiderProfile,
+    is_online: bool,
+    config: DispatchConfig,
+    now: datetime | None = None,
+) -> RiderAvailability:
+    """Toggle a rider online/offline.
+
+    Going offline cancels any live offer the rider holds and cascades
+    that task to the next candidate immediately.
+    """
+    now = now or datetime.now(UTC)
+    availability = _get_or_create_availability(db, rider.id, now)
+    if is_online and not availability.is_online:
+        availability.online_since = now
+        if not _has_active_delivery(db, rider.id):
+            availability.idle_since = now
+    elif not is_online and availability.is_online:
+        availability.online_since = None
+        availability.idle_since = None
+    availability.is_online = is_online
+    availability.updated_at = now
+    db.flush()
+
+    if not is_online:
+        live = db.scalar(
+            select(DispatchOffer).where(
+                DispatchOffer.rider_id == rider.id,
+                DispatchOffer.status == "OFFERED",
+            )
+        )
+        if live is not None:
+            live.status = "CANCELLED"
+            live.responded_at = now
+            live.decline_reason = "Rider went offline"
+            live.updated_at = now
+            db.flush()
+            task = db.get(DeliveryTask, live.task_id)
+            if task is not None:
+                ensure_offer(db, task, config=config, now=now)
+    return availability
+
+
+def record_location(
+    db: Session,
+    *,
+    rider: RiderProfile,
+    latitude: float,
+    longitude: float,
+    accuracy_m: int | None = None,
+    config: DispatchConfig,
+    now: datetime | None = None,
+) -> RiderAvailability:
+    """Store the rider's latest position; history rows are throttled."""
+    now = now or datetime.now(UTC)
+    availability = _get_or_create_availability(db, rider.id, now)
+    availability.last_latitude = latitude
+    availability.last_longitude = longitude
+    availability.last_accuracy_m = accuracy_m
+    availability.last_location_at = now
+    availability.updated_at = now
+    db.flush()
+
+    last_history_at = _aware(
+        db.scalar(
+            select(func.max(RiderLocation.recorded_at)).where(
+                RiderLocation.rider_id == rider.id
+            )
+        )
+    )
+    throttle = timedelta(seconds=config.location_history_throttle_seconds)
+    if last_history_at is None or now - last_history_at >= throttle:
+        db.add(
+            RiderLocation(
+                id=uuid4(),
+                rider_id=rider.id,
+                latitude=latitude,
+                longitude=longitude,
+                accuracy_m=accuracy_m,
+                recorded_at=now,
+                created_at=now,
+            )
+        )
+        db.flush()
+    return availability
+
+
+@dataclass(frozen=True)
+class Candidate:
+    rider_id: UUID
+    distance_m: int
+    ring_m: int
+    idle_since: datetime
+
+
+def _eligible_candidates(
+    db: Session, task: DeliveryTask, *, config: DispatchConfig, now: datetime
+) -> list[Candidate]:
+    """Eligible riders for ``task``, best first (design §3).
+
+    Eligible: APPROVED, online, location fresh, an active vehicle, no
+    active delivery, not already holding a live offer, and not previously
+    offered this task (declined/expired/cancelled riders are not
+    re-offered the same task in v1).
+    """
+    if task.pickup_latitude is None or task.pickup_longitude is None:
+        return []
+    pickup_lat = float(task.pickup_latitude)
+    pickup_lng = float(task.pickup_longitude)
+    fresh_after = now - timedelta(seconds=config.location_freshness_seconds)
+    max_ring_m = max(config.ring_radii_m)
+
+    previously_offered = select(DispatchOffer.rider_id).where(
+        DispatchOffer.task_id == task.id
+    )
+    holding_live_offer = select(DispatchOffer.rider_id).where(
+        DispatchOffer.status == "OFFERED"
+    )
+    query = (
+        select(RiderProfile, RiderAvailability)
+        .join(RiderAvailability, RiderAvailability.rider_id == RiderProfile.id)
+        .where(
+            RiderProfile.status == "APPROVED",
+            RiderAvailability.is_online.is_(True),
+            RiderAvailability.last_location_at.is_not(None),
+            RiderAvailability.last_location_at >= fresh_after,
+            RiderAvailability.last_latitude.is_not(None),
+            RiderAvailability.last_longitude.is_not(None),
+            exists().where(
+                RiderVehicle.rider_id == RiderProfile.id,
+                RiderVehicle.is_active.is_(True),
+            ),
+            ~exists().where(
+                DeliveryTask.assigned_rider_id == RiderProfile.id,
+                DeliveryTask.status.in_(
+                    [status.value for status in ACTIVE_ASSIGNMENT_STATUSES]
+                ),
+            ),
+            RiderProfile.id.not_in(previously_offered),
+            RiderProfile.id.not_in(holding_live_offer),
+        )
+    )
+
+    distances: dict[UUID, int] = {}
+    if db.bind is not None and db.bind.dialect.name == "postgresql":
+        point = func.ST_GeogFromText(f"POINT({pickup_lng} {pickup_lat})")
+        query = query.add_columns(
+            func.ST_Distance(RiderAvailability.location_geography, point).label(
+                "distance_m"
+            )
+        ).where(
+            func.ST_DWithin(
+                RiderAvailability.location_geography, point, max_ring_m
+            )
+        )
+        rows = db.execute(query).all()
+        for rider, availability, distance_m in rows:
+            if distance_m is not None:
+                distances[rider.id] = round(float(distance_m))
+        pairs = [(rider, availability) for rider, availability, _ in rows]
+    else:
+        pairs = [(rider, availability) for rider, availability in db.execute(query).all()]
+
+    candidates: list[Candidate] = []
+    for rider, availability in pairs:
+        distance_m = distances.get(rider.id)
+        if distance_m is None:
+            distance_m = _haversine_m(
+                float(availability.last_latitude),
+                float(availability.last_longitude),
+                pickup_lat,
+                pickup_lng,
+            )
+        ring_m = next(
+            (ring for ring in config.ring_radii_m if distance_m <= ring), None
+        )
+        if ring_m is None:
+            continue
+        idle_since = (
+            _aware(availability.idle_since)
+            or _aware(availability.online_since)
+            or _EPOCH
+        )
+        candidates.append(
+            Candidate(
+                rider_id=rider.id,
+                distance_m=distance_m,
+                ring_m=ring_m,
+                idle_since=idle_since,
+            )
+        )
+    candidates.sort(
+        key=lambda c: (
+            c.ring_m,
+            c.distance_m // _FAIRNESS_BUCKET_M,
+            c.idle_since,
+            c.distance_m,
+        )
+    )
+    return candidates
+
+
+def _live_offer_for_task(db: Session, task_id: UUID) -> DispatchOffer | None:
+    return db.scalar(
+        select(DispatchOffer).where(
+            DispatchOffer.task_id == task_id, DispatchOffer.status == "OFFERED"
+        )
+    )
+
+
+def _expire_offer(db: Session, offer: DispatchOffer, now: datetime) -> None:
+    db.execute(
+        update(DispatchOffer)
+        .where(DispatchOffer.id == offer.id, DispatchOffer.status == "OFFERED")
+        .values(status="EXPIRED", responded_at=now, updated_at=now)
+    )
+    db.flush()
+    db.refresh(offer)
+
+
+def ensure_offer(
+    db: Session,
+    task: DeliveryTask,
+    *,
+    config: DispatchConfig,
+    now: datetime | None = None,
+) -> DispatchOffer | None:
+    """Make sure a SEARCHING task has a live offer, or expire the search.
+
+    Returns the live offer, or None when no eligible rider is available
+    yet or the search has expired (EXPIRED_NO_RIDER after the D5
+    10-minute timeout, measured from ``searching_started_at`` which is
+    preserved across reassignment per design §3).
+    """
+    now = now or datetime.now(UTC)
+    if task.status != DeliveryStatus.SEARCHING.value:
+        live = _live_offer_for_task(db, task.id)
+        if live is not None:
+            live.status = "CANCELLED"
+            live.responded_at = now
+            live.updated_at = now
+            db.flush()
+        return None
+
+    live = _live_offer_for_task(db, task.id)
+    if live is not None:
+        if _aware(live.expires_at) > now:
+            return live
+        _expire_offer(db, live, now)
+
+    searching_started_at = _aware(task.searching_started_at)
+    if (
+        searching_started_at is not None
+        and now - searching_started_at
+        >= timedelta(seconds=config.search_timeout_seconds)
+    ):
+        transition(
+            db,
+            task,
+            DeliveryStatus.EXPIRED_NO_RIDER,
+            actor_type=ActorType.SYSTEM,
+            reason="No rider accepted within the search timeout",
+            metadata={"search_timeout_seconds": config.search_timeout_seconds},
+            now=now,
+        )
+        _mirror_order_status(db, task)
+        return None
+
+    candidates = _eligible_candidates(db, task, config=config, now=now)
+    if not candidates:
+        return None
+    best = candidates[0]
+    offer = DispatchOffer(
+        id=uuid4(),
+        task_id=task.id,
+        rider_id=best.rider_id,
+        status="OFFERED",
+        ring_m=best.ring_m,
+        distance_m=best.distance_m,
+        offered_at=now,
+        expires_at=now + timedelta(seconds=config.offer_expiry_seconds),
+        created_at=now,
+        updated_at=now,
+    )
+    try:
+        with db.begin_nested():
+            db.add(offer)
+            db.flush()
+    except IntegrityError:
+        # A concurrent sweep won the one-live-offer race; use its offer.
+        return _live_offer_for_task(db, task.id)
+    return offer
+
+
+def _rider_is_eligible(
+    db: Session, rider: RiderProfile, *, config: DispatchConfig, now: datetime
+) -> bool:
+    if rider.status != "APPROVED":
+        return False
+    availability = _availability(db, rider.id)
+    if availability is None or not availability.is_online:
+        return False
+    last_location_at = _aware(availability.last_location_at)
+    if last_location_at is None:
+        return False
+    if now - last_location_at > timedelta(
+        seconds=config.location_freshness_seconds
+    ):
+        return False
+    has_vehicle = db.scalar(
+        select(
+            exists().where(
+                RiderVehicle.rider_id == rider.id,
+                RiderVehicle.is_active.is_(True),
+            )
+        )
+    )
+    if not has_vehicle:
+        return False
+    return not _has_active_delivery(db, rider.id)
+
+
+def _owned_live_offer(
+    db: Session, offer_id: UUID, rider: RiderProfile
+) -> DispatchOffer:
+    offer = db.get(DispatchOffer, offer_id)
+    if offer is None or offer.rider_id != rider.id:
+        raise OfferNotFound("Offer not found")
+    return offer
+
+
+def accept_offer(
+    db: Session,
+    *,
+    offer_id: UUID,
+    rider: RiderProfile,
+    config: DispatchConfig,
+    now: datetime | None = None,
+) -> tuple[DispatchOffer, DeliveryTask]:
+    """Accept a live offer: claim the task race-safely (design §3)."""
+    now = now or datetime.now(UTC)
+    offer = _owned_live_offer(db, offer_id, rider)
+    if offer.status != "OFFERED":
+        raise OfferNotLive(f"Offer is {offer.status}, not OFFERED")
+    task = db.get(DeliveryTask, offer.task_id)
+    if _aware(offer.expires_at) <= now:
+        _expire_offer(db, offer, now)
+        if task is not None:
+            ensure_offer(db, task, config=config, now=now)
+        raise OfferExpired("This offer has expired")
+    if task is None or task.status != DeliveryStatus.SEARCHING.value:
+        offer.status = "CANCELLED"
+        offer.responded_at = now
+        offer.updated_at = now
+        db.flush()
+        raise OfferTaken("This delivery is no longer available")
+    if not _rider_is_eligible(db, rider, config=config, now=now):
+        raise RiderNotEligible("Rider is not currently eligible for dispatch")
+
+    claimed = db.execute(
+        update(DispatchOffer)
+        .where(DispatchOffer.id == offer.id, DispatchOffer.status == "OFFERED")
+        .values(status="ACCEPTED", responded_at=now, updated_at=now)
+    )
+    if claimed.rowcount != 1:
+        raise OfferTaken("This offer was already answered")
+    db.flush()
+    try:
+        with db.begin_nested():
+            transition(
+                db,
+                task,
+                DeliveryStatus.ASSIGNED,
+                actor_type=ActorType.RIDER,
+                actor_user_id=rider.user_id,
+                actor_rider_id=rider.id,
+                assigned_rider_id=rider.id,
+                idempotency_key=f"dispatch-offer:{offer.id}:accept",
+                metadata={"offer_id": str(offer.id), "ring_m": offer.ring_m},
+                now=now,
+            )
+    except (DeliveryError, IntegrityError) as exc:
+        # Lost the claim race (task taken, or one-active-delivery index).
+        offer.status = "CANCELLED"
+        offer.responded_at = now
+        offer.updated_at = now
+        db.flush()
+        raise OfferTaken("This delivery is no longer available") from exc
+
+    availability = _availability(db, rider.id)
+    if availability is not None:
+        availability.idle_since = None
+        availability.updated_at = now
+    _mirror_order_status(db, task)
+    db.flush()
+    db.refresh(offer)
+    return offer, task
+
+
+def decline_offer(
+    db: Session,
+    *,
+    offer_id: UUID,
+    rider: RiderProfile,
+    reason: str | None = None,
+    config: DispatchConfig,
+    now: datetime | None = None,
+) -> tuple[DispatchOffer, DispatchOffer | None]:
+    """Decline a live offer and cascade to the next candidate at once."""
+    now = now or datetime.now(UTC)
+    offer = _owned_live_offer(db, offer_id, rider)
+    if offer.status != "OFFERED":
+        raise OfferNotLive(f"Offer is {offer.status}, not OFFERED")
+    task = db.get(DeliveryTask, offer.task_id)
+    if _aware(offer.expires_at) <= now:
+        _expire_offer(db, offer, now)
+        if task is not None:
+            ensure_offer(db, task, config=config, now=now)
+        raise OfferExpired("This offer has expired")
+    declined = db.execute(
+        update(DispatchOffer)
+        .where(DispatchOffer.id == offer.id, DispatchOffer.status == "OFFERED")
+        .values(
+            status="DECLINED",
+            responded_at=now,
+            decline_reason=reason,
+            updated_at=now,
+        )
+    )
+    if declined.rowcount != 1:
+        raise OfferTaken("This offer was already answered")
+    db.flush()
+    db.refresh(offer)
+    next_offer = (
+        ensure_offer(db, task, config=config, now=now) if task is not None else None
+    )
+    return offer, next_offer
+
+
+def release_assignment(
+    db: Session,
+    *,
+    task: DeliveryTask,
+    rider: RiderProfile,
+    reason: str | None = None,
+    config: DispatchConfig,
+    now: datetime | None = None,
+) -> DispatchOffer | None:
+    """Rider cancels pre-pickup: task returns to SEARCHING for reassignment.
+
+    The original search clock is preserved (design §3), so a task whose
+    search began longer than the timeout ago expires instead of being
+    re-offered. The cancelling rider is not re-offered the task.
+    """
+    now = now or datetime.now(UTC)
+    transition(
+        db,
+        task,
+        DeliveryStatus.SEARCHING,
+        actor_type=ActorType.RIDER,
+        actor_user_id=rider.user_id,
+        actor_rider_id=rider.id,
+        reason=reason,
+        metadata={"reassignment": True},
+        now=now,
+    )
+    availability = _availability(db, rider.id)
+    if availability is not None and availability.is_online:
+        availability.idle_since = now
+        availability.updated_at = now
+    _mirror_order_status(db, task)
+    db.flush()
+    return ensure_offer(db, task, config=config, now=now)
+
+
+def current_offer_for_rider(
+    db: Session,
+    *,
+    rider: RiderProfile,
+    config: DispatchConfig,
+    now: datetime | None = None,
+) -> DispatchOffer | None:
+    """The rider's live offer, expiring and cascading a stale one."""
+    now = now or datetime.now(UTC)
+    offer = db.scalar(
+        select(DispatchOffer).where(
+            DispatchOffer.rider_id == rider.id, DispatchOffer.status == "OFFERED"
+        )
+    )
+    if offer is None:
+        return None
+    if _aware(offer.expires_at) <= now:
+        _expire_offer(db, offer, now)
+        task = db.get(DeliveryTask, offer.task_id)
+        if task is not None:
+            ensure_offer(db, task, config=config, now=now)
+        return None
+    return offer
+
+
+def sweep(
+    db: Session, *, config: DispatchConfig, now: datetime | None = None
+) -> dict[str, int]:
+    """One DB-driven dispatch pass (worker entry point, no Redis in v1).
+
+    Cancels live offers on tasks that left SEARCHING, then ensures every
+    SEARCHING task (oldest first, batched) has a live offer or expires.
+    """
+    now = now or datetime.now(UTC)
+    counts = {"offered": 0, "waiting": 0, "expired_no_rider": 0, "cancelled": 0}
+
+    stale = db.scalars(
+        select(DispatchOffer)
+        .join(DeliveryTask, DeliveryTask.id == DispatchOffer.task_id)
+        .where(
+            DispatchOffer.status == "OFFERED",
+            DeliveryTask.status != DeliveryStatus.SEARCHING.value,
+        )
+    ).all()
+    for offer in stale:
+        offer.status = "CANCELLED"
+        offer.responded_at = now
+        offer.updated_at = now
+        counts["cancelled"] += 1
+    if stale:
+        db.flush()
+
+    tasks = db.scalars(
+        select(DeliveryTask)
+        .where(DeliveryTask.status == DeliveryStatus.SEARCHING.value)
+        .order_by(DeliveryTask.searching_started_at.asc(), DeliveryTask.created_at.asc())
+        .limit(config.sweep_batch_size)
+    ).all()
+    for task in tasks:
+        offer = ensure_offer(db, task, config=config, now=now)
+        if task.status == DeliveryStatus.EXPIRED_NO_RIDER.value:
+            counts["expired_no_rider"] += 1
+        elif offer is not None:
+            counts["offered"] += 1
+        else:
+            counts["waiting"] += 1
+    db.flush()
+    return counts
