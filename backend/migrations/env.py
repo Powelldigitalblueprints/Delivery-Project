@@ -11,6 +11,7 @@ from app.modules.customers import models as customer_models  # noqa: F401
 from app.modules.deliveries import models as delivery_models  # noqa: F401
 from app.modules.dispatch import models as dispatch_models  # noqa: F401
 from app.modules.identity import models as identity_models  # noqa: F401
+from app.modules.jobs import models as job_models  # noqa: F401
 from app.modules.identity import notifications as notification_models  # noqa: F401
 from app.modules.merchants import models as merchant_models  # noqa: F401
 from app.modules.riders import models as rider_models  # noqa: F401

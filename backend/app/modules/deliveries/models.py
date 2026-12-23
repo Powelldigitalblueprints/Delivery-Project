@@ -119,6 +119,11 @@ class DeliveryTask(Base):
 
     searching_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     assigned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Slice 5 stage stamps; arriving_dropoff_at starts the wait timer.
+    arriving_pickup_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    arriving_dropoff_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    unable_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    returning_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     picked_up_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     returned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
