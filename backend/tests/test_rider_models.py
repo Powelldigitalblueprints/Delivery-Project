@@ -1,7 +1,11 @@
 import pytest
 
 from app.modules.riders.models import RiderDocument, RiderProfile, RiderVehicle
-from app.modules.riders.schemas import RiderApplicationCreate, RiderDocumentCreate, RiderVehicleCreate
+from app.modules.riders.schemas import (
+    RiderApplicationCreate,
+    RiderDocumentCreate,
+    RiderVehicleCreate,
+)
 
 
 def test_rider_tables_are_registered() -> None:
