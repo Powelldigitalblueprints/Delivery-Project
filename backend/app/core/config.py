@@ -77,6 +77,50 @@ class Settings(BaseSettings):
     # (link becomes {base}/track/{token}); unset = token only, no URL.
     tracking_share_base_url: str | None = None
 
+    # Money / COD (slice 7, design §5). No live payment provider is wired:
+    # the only implemented provider is the in-process fake MoMo stub, and
+    # webhook verification needs an explicitly configured secret.
+    payment_provider: str = "fake"
+    payment_webhook_secret: str | None = None
+    payment_intent_ttl_seconds: int = 900
+    rider_payout_minimum_pesewas: int = 0
+
+    # PENDING-ABDUL (decision D4 NOT decided, 2026-12-23 brief): values
+    # below are the brief's RECOMMENDED liability package used only as
+    # env-overridable defaults until Abdul decides. Money is pesewas.
+    liability_max_declared_pesewas: int = 50000  # GH₵500 acceptance cap
+    liability_included_cover_pesewas: int = 25000  # GH₵250 included cover
+    liability_protection_rate_bps: int = 300  # 3% optional protection
+    liability_protection_min_pesewas: int = 500  # GH₵5 minimum
+    liability_protected_max_declared_pesewas: int = 200000  # GH₵2,000
+    claim_window_business_days: int = 3
+    claims_reserve_per_order_pesewas: int = 50  # GH₵0.50/order reserve
+
+    # PENDING-ABDUL (decision D6 NOT decided): no surge at launch. The
+    # multiplier exists in config at 1.0 and surge is disabled; the cap
+    # and review trigger are the brief's recommended values.
+    surge_enabled: bool = False
+    surge_multiplier: float = 1.0
+    surge_max_multiplier: float = 1.25
+    surge_review_expiry_rate: float = 0.15
+
+    # PENDING-ABDUL (decision D9 NOT decided): brief's RECOMMENDED COD
+    # package as env-overridable defaults. Cash COD is capped and priced;
+    # COD_MOMO (recipient pays the platform directly) is fee-free with a
+    # higher limit. Remittance deadline is Africa/Accra local time
+    # (UTC+0, no DST). Money is pesewas.
+    cod_cash_max_per_order_pesewas: int = 50000  # GH₵500/order
+    cod_rider_cash_cap_pesewas: int = 100000  # GH₵1,000 outstanding
+    cod_remit_deadline_time: str = "22:00"
+    cod_remit_after_cap_hours: int = 4
+    cod_fee_pesewas: int = 200  # GH₵2.00 flat, cash COD only
+    cod_fee_rider_share_pesewas: int = 100  # GH₵1.00 rider handling bonus
+    cod_momo_max_per_order_pesewas: int = 200000  # GH₵2,000/order, no fee
+    cod_probation_deliveries: int = 20
+    cod_probation_days: int = 7
+    cod_probation_max_per_order_pesewas: int = 20000  # GH₵200/order
+    cod_probation_cash_cap_pesewas: int = 50000  # GH₵500 outstanding
+
     @field_validator("api_v1_prefix")
     @classmethod
     def normalise_api_prefix(cls, value: str) -> str:

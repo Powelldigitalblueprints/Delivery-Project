@@ -32,6 +32,11 @@ class PricingConfig:
     rider_minimum_pesewas: int
     road_factor: float
     quote_ttl_seconds: int
+    # PENDING-ABDUL D6: no surge at launch; multiplier config at 1.0,
+    # capped at surge_max_multiplier if ever enabled on evidence.
+    surge_enabled: bool = False
+    surge_multiplier: float = 1.0
+    surge_max_multiplier: float = 1.25
 
     @classmethod
     def from_settings(cls, settings: Settings) -> "PricingConfig":
@@ -48,6 +53,9 @@ class PricingConfig:
             rider_minimum_pesewas=settings.courier_rider_minimum_pesewas,
             road_factor=settings.courier_road_factor,
             quote_ttl_seconds=settings.courier_quote_ttl_seconds,
+            surge_enabled=settings.surge_enabled,
+            surge_multiplier=settings.surge_multiplier,
+            surge_max_multiplier=settings.surge_max_multiplier,
         )
 
     def snapshot(self) -> dict:
@@ -64,8 +72,15 @@ def compute_delivery_fee_pesewas(distance_m: int, config: PricingConfig) -> int:
     if distance_m < 0:
         raise ValueError("distance_m cannot be negative")
     distance_charge = Decimal(config.per_km_pesewas) * Decimal(distance_m) / Decimal(1000)
-    fare = _round_pesewas(Decimal(config.base_fare_pesewas) + distance_charge)
-    return max(config.minimum_fare_pesewas, fare)
+    fare = Decimal(config.base_fare_pesewas) + distance_charge
+    if config.surge_enabled:
+        multiplier = min(
+            Decimal(str(config.surge_multiplier)),
+            Decimal(str(config.surge_max_multiplier)),
+        )
+        if multiplier > 1:
+            fare *= multiplier
+    return max(config.minimum_fare_pesewas, _round_pesewas(fare))
 
 
 def compute_rider_earnings_pesewas(delivery_fee_pesewas: int, config: PricingConfig) -> int:

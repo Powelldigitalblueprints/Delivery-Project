@@ -6,10 +6,9 @@ was computed with. Confirming a quote creates exactly one courier order
 and one delivery task (slice 2) in SEARCHING; the order mirrors the task
 status for listing. Money is integer pesewas throughout.
 
-Payment processing, COD collection and fees are slice 7: this slice only
-records the chosen payment method and amounts. The declared-value
-liability cap is decision D4 (still open), so declared value is stored
-but no cap is enforced here.
+Slice 7 (money) records the cash-COD fee on quote/order (PENDING-ABDUL
+D9 recommended GH₵2.00, split rider/platform) and enforces the D4/D9
+recommended caps as config defaults until Abdul decides.
 """
 
 from datetime import datetime
@@ -146,6 +145,10 @@ class CourierQuote(Base):
     cod_amount_pesewas: Mapped[int] = mapped_column(
         Integer, nullable=False, server_default="0"
     )
+    # Slice 7: cash-COD fee (PENDING-ABDUL D9); 0 for COD_MOMO/prepaid.
+    cod_fee_pesewas: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0"
+    )
     total_collectable_pesewas: Mapped[int] = mapped_column(Integer, nullable=False)
     currency: Mapped[str] = mapped_column(String(3), nullable=False, server_default="GHS")
     payment_method: Mapped[str] = mapped_column(String(20), nullable=False)
@@ -223,11 +226,14 @@ class CourierOrder(Base):
     # sets it at confirm; later slices keep it in step with transitions.
     status: Mapped[str] = mapped_column(String(30), nullable=False)
     payment_method: Mapped[str] = mapped_column(String(20), nullable=False)
-    # No payment is processed in this slice (slice 7): prepaid orders wait
-    # for capture, COD amounts fall due on delivery.
+    # Slice 7: prepaid orders wait in DRAFT_QUOTE for capture before
+    # SEARCHING; COD amounts fall due on delivery.
     payment_state: Mapped[str] = mapped_column(String(30), nullable=False)
     delivery_fee_pesewas: Mapped[int] = mapped_column(Integer, nullable=False)
     cod_amount_pesewas: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0"
+    )
+    cod_fee_pesewas: Mapped[int] = mapped_column(
         Integer, nullable=False, server_default="0"
     )
     total_collectable_pesewas: Mapped[int] = mapped_column(Integer, nullable=False)

@@ -14,6 +14,7 @@ from app.modules.identity import models as identity_models  # noqa: F401
 from app.modules.jobs import models as job_models  # noqa: F401
 from app.modules.identity import notifications as notification_models  # noqa: F401
 from app.modules.merchants import models as merchant_models  # noqa: F401
+from app.modules.money import models as money_models  # noqa: F401
 from app.modules.riders import models as rider_models  # noqa: F401
 from app.modules.tracking import models as tracking_models  # noqa: F401
 

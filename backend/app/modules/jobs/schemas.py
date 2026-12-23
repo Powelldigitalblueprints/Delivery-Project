@@ -28,6 +28,7 @@ class JobResponse(BaseModel):
     payment_state: str
     delivery_fee_pesewas: int
     cod_amount_pesewas: int
+    cod_fee_pesewas: int = 0
     total_collectable_pesewas: int
     currency: str
     package_category: str
@@ -55,6 +56,11 @@ class CompleteDelivery(BaseModel):
     # D10 exception path: both required when no PIN is supplied.
     without_pin_reason: str | None = Field(default=None, max_length=1000)
     proof_photo_key: str | None = Field(default=None, max_length=512)
+    # Slice 7: COD collection recorded at completion (exact amount), or
+    # beforehand via POST /deliveries/{id}/cod-collection.
+    cod_collected_pesewas: int | None = Field(default=None, ge=0)
+    cod_collection_method: str | None = Field(default=None, max_length=10)
+    cod_reference: str | None = Field(default=None, max_length=160)
 
 
 class UnableToDeliver(BaseModel):

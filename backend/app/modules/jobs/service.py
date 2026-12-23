@@ -4,8 +4,12 @@ Decisions baked in: D10 deliver-without-PIN is allowed only with a
 reason + proof photo and is flagged ``proof_type=WITHOUT_PIN``; D7
 phone numbers are revealed only to the assigned rider and every reveal
 is logged (no masked-calling vendor in v1); D2 sender-cancel fee stage
-is determined and recorded here, but charging it is slice 7 (money) —
-no money moves in this module.
+is determined and recorded here. Slice 7: when ``JobConfig.money`` is
+set (the API always sets it), completion requires the COD collection
+recorded first, the delivery fee settles to the rider/platform, cancel
+fees are charged (prepaid remainder auto-refunded), and wait/return
+fees are charged on RETURNED. Without a money config the slice-5
+record-only behaviour is preserved for unit tests.
 
 Callers own the transaction (flush, never commit), except errors
 flagged ``persist_changes`` whose side effects (a counted code attempt,
@@ -37,6 +41,18 @@ from app.modules.dispatch.models import DispatchOffer
 from app.modules.identity.models import User
 from app.modules.identity.notifications import enqueue_sms
 from app.modules.jobs.models import ContactReveal
+from app.modules.money.config import MoneyConfig
+from app.modules.money.models import CodCollection
+from app.modules.money.service import (
+    MoneyError,
+    auto_refund_escrow_remainder,
+    charge_cancel_fee,
+    charge_fee,
+    charge_wait_and_return_fees,
+    record_cod_collection,
+    settle_delivery_fee,
+    void_open_intents,
+)
 from app.modules.riders.models import RiderProfile
 
 
@@ -44,12 +60,15 @@ from app.modules.riders.models import RiderProfile
 class JobConfig:
     code_max_attempts: int = 5
     wait_free_minutes: int = 5
+    # Slice 7 money wiring; the API layer always sets this from settings.
+    money: MoneyConfig | None = None
 
     @classmethod
     def from_settings(cls, settings) -> "JobConfig":
         return cls(
             code_max_attempts=settings.job_code_max_attempts,
             wait_free_minutes=settings.courier_wait_free_minutes,
+            money=MoneyConfig.from_settings(settings),
         )
 
 
@@ -92,6 +111,13 @@ class CodeLocked(JobError):
 class WaitNotElapsed(JobError):
     code = "WAIT_NOT_ELAPSED"
     status_code = 409
+
+
+def _money_error(exc: MoneyError) -> JobError:
+    error = JobError(str(exc))
+    error.code = exc.code
+    error.status_code = exc.status_code
+    return error
 
 
 @dataclass
@@ -382,6 +408,9 @@ def complete_delivery(
     proof_photo_key: str | None,
     pepper: str,
     config: JobConfig,
+    cod_collected_pesewas: int | None = None,
+    cod_collection_method: str | None = None,
+    cod_reference: str | None = None,
     idempotency_key: str | None = None,
     sms_encryption_key: str | None = None,
     now: datetime | None = None,
@@ -413,6 +442,44 @@ def complete_delivery(
                 "Delivering without PIN requires a reason and a proof photo"
             )
         proof_type, reason = "WITHOUT_PIN", without_pin_reason.strip()
+    if config.money is not None and ctx.order.payment_method in (
+        "COD_CASH",
+        "COD_MOMO",
+    ):
+        # Design §2: COD collected amount recorded first if COD.
+        recorded = db.scalar(
+            select(CodCollection.id).where(
+                CodCollection.order_id == ctx.order.id
+            )
+        )
+        if recorded is None:
+            if cod_collected_pesewas is None:
+                error = JobError(
+                    "Record the COD collection before completing delivery"
+                )
+                error.code = "COD_COLLECTION_REQUIRED"
+                error.status_code = 409
+                raise error
+            try:
+                record_cod_collection(
+                    db,
+                    order=ctx.order,
+                    quote=ctx.quote,
+                    task=ctx.task,
+                    rider=rider,
+                    method=cod_collection_method
+                    or (
+                        "CASH"
+                        if ctx.order.payment_method == "COD_CASH"
+                        else "MOMO"
+                    ),
+                    collected_total_pesewas=cod_collected_pesewas,
+                    reference=cod_reference,
+                    config=config.money,
+                    now=now,
+                )
+            except MoneyError as exc:
+                raise _money_error(exc) from exc
     ctx = _transition(
         db,
         ctx,
@@ -428,6 +495,19 @@ def complete_delivery(
         },
         now=now,
     )
+    if config.money is not None:
+        try:
+            settle_delivery_fee(
+                db,
+                order=ctx.order,
+                quote=ctx.quote,
+                task=ctx.task,
+                rider=rider,
+                config=config.money,
+                now=now,
+            )
+        except MoneyError as exc:
+            raise _money_error(exc) from exc
     for phone in {ctx.quote.sender_phone_e164, ctx.quote.recipient_phone_e164}:
         _sms(
             db,
@@ -572,6 +652,50 @@ def return_complete(
         metadata={"return_code_verified": True},
         now=now,
     )
+    if config.money is not None:
+        try:
+            # Doorstep refusal: sender owes outbound delivery + return
+            # fare + wait fee; COD goods money was not collected and
+            # the cash-COD fee is not charged (no collection happened).
+            if ctx.quote.delivery_fee_payer == "RECIPIENT" and (
+                ctx.order.payment_method != "MOMO_PREPAID"
+            ):
+                charge_fee(
+                    db,
+                    order=ctx.order,
+                    task=ctx.task,
+                    rider=rider,
+                    kind="DELIVERY",
+                    amount_pesewas=ctx.order.delivery_fee_pesewas,
+                    rider_share_pesewas=(
+                        ctx.quote.rider_earnings_estimate_pesewas
+                    ),
+                    idempotency_key=f"delivery-fee-charge:{ctx.order.id}",
+                    config=config.money,
+                    now=now,
+                )
+            else:
+                settle_delivery_fee(
+                    db,
+                    order=ctx.order,
+                    quote=ctx.quote,
+                    task=ctx.task,
+                    rider=rider,
+                    config=config.money,
+                    include_cod_fee=False,
+                    now=now,
+                )
+            charge_wait_and_return_fees(
+                db,
+                order=ctx.order,
+                quote=ctx.quote,
+                task=ctx.task,
+                rider=rider,
+                config=config.money,
+                now=now,
+            )
+        except MoneyError as exc:
+            raise _money_error(exc) from exc
     _sms(
         db,
         ctx,
@@ -590,10 +714,16 @@ def cancel_order(
     order_id: UUID,
     sender: User,
     reason: str | None = None,
+    config: JobConfig | None = None,
     idempotency_key: str | None = None,
     now: datetime | None = None,
 ) -> JobContext:
-    """Sender cancel pre-pickup; D2 fee stage recorded, charged in slice 7."""
+    """Sender cancel pre-pickup; D2 fee recorded, then charged (slice 7).
+
+    With a money config the recorded fee is charged from prepaid escrow
+    or as a sender receivable, any prepaid remainder is auto-refunded,
+    and unpaid intents are voided.
+    """
     now = now or datetime.now(UTC)
     order = db.scalar(
         select(CourierOrder).where(
@@ -637,6 +767,23 @@ def cancel_order(
     ctx.order.cancel_fee_pesewas = fee
     ctx.order.cancel_fee_state = "RECORDED_UNPAID" if fee > 0 else "NONE"
     ctx.order.cancelled_at = now
+    db.flush()
+    if config is not None and config.money is not None:
+        try:
+            charge_cancel_fee(
+                db, order=ctx.order, task=ctx.task, config=config.money, now=now
+            )
+            auto_refund_escrow_remainder(
+                db,
+                order=ctx.order,
+                reason="Order cancelled by sender; prepaid remainder refunded",
+                idempotency_key=f"cancel-refund:{ctx.order.id}",
+                config=config.money,
+                now=now,
+            )
+            void_open_intents(db, order=ctx.order, now=now)
+        except MoneyError as exc:
+            raise _money_error(exc) from exc
     db.flush()
     return ctx
 

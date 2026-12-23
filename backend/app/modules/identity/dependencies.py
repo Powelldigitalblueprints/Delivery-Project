@@ -73,6 +73,11 @@ def get_current_user(
 # ``admin`` role holding these permissions is seeded by migration 0007.
 PERMISSION_RIDERS_REVIEW = "riders.review"
 PERMISSION_MERCHANTS_REVIEW = "merchants.review"
+# Slice 7 money admin permissions (seeded to the admin role by
+# migration 0013); no implicit administrator shortcut anywhere.
+PERMISSION_MONEY_RECONCILE = "money.reconcile"
+PERMISSION_MONEY_PAYOUT = "money.payout"
+PERMISSION_MONEY_REFUND = "money.refund"
 
 
 def user_has_permission(db: Session, user_id: UUID, permission_key: str) -> bool:
