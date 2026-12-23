@@ -110,6 +110,34 @@ for _status in DeliveryStatus:
             {ActorType.ADMIN, ActorType.SYSTEM}
         )
 
+# Slice 8 admin force transitions: support may drive these existing
+# graph edges when a rider/sender cannot (dead app, suspension,
+# handover), always with a reason and audit (admin ops service).
+# Proof-bearing edges are deliberately absent: PICKED_UP (pickup code),
+# DELIVERED (PIN / without-PIN exception) and RETURNED (return code)
+# can never be forced, and terminal states have no outgoing edges.
+_ADMIN_FORCEABLE = (
+    (DeliveryStatus.DRAFT_QUOTE, DeliveryStatus.SEARCHING),
+    (DeliveryStatus.SEARCHING, DeliveryStatus.ASSIGNED),
+    (DeliveryStatus.SEARCHING, DeliveryStatus.EXPIRED_NO_RIDER),
+    (DeliveryStatus.ASSIGNED, DeliveryStatus.ARRIVING_PICKUP),
+    (DeliveryStatus.ASSIGNED, DeliveryStatus.SEARCHING),
+    (DeliveryStatus.ARRIVING_PICKUP, DeliveryStatus.SEARCHING),
+    (DeliveryStatus.PICKED_UP, DeliveryStatus.EN_ROUTE),
+    (DeliveryStatus.EN_ROUTE, DeliveryStatus.ARRIVING_DROPOFF),
+    (DeliveryStatus.ARRIVING_DROPOFF, DeliveryStatus.UNABLE_TO_DELIVER),
+    (DeliveryStatus.UNABLE_TO_DELIVER, DeliveryStatus.RETURNING),
+)
+for _edge in _ADMIN_FORCEABLE:
+    ALLOWED_TRANSITIONS[_edge] = ALLOWED_TRANSITIONS[_edge] | {ActorType.ADMIN}
+
+# Edges an administrator may force (plus CANCELLED_BY_SYSTEM above).
+ADMIN_FORCEABLE_TRANSITIONS = frozenset(_ADMIN_FORCEABLE) | frozenset(
+    (_status, DeliveryStatus.CANCELLED_BY_SYSTEM)
+    for _status in DeliveryStatus
+    if _status not in TERMINAL_STATUSES
+)
+
 # Transitions that must carry a human-readable reason.
 REASON_REQUIRED = frozenset(
     {

@@ -674,6 +674,19 @@ def return_complete(
                     config=config.money,
                     now=now,
                 )
+                # Slice 8: cover was in force during custody, so a
+                # bought protection fee still earns into the reserve
+                # (recipient-pays settle posts protection only).
+                settle_delivery_fee(
+                    db,
+                    order=ctx.order,
+                    quote=ctx.quote,
+                    task=ctx.task,
+                    rider=rider,
+                    config=config.money,
+                    include_cod_fee=False,
+                    now=now,
+                )
             else:
                 settle_delivery_fee(
                     db,

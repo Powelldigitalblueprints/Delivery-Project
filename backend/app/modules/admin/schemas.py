@@ -22,6 +22,8 @@ class ReviewDecisionRequest(BaseModel):
 
 class AdminRiderResponse(RiderProfileResponse):
     reviewed_by: UUID | None
+    # Slice 8: dispatch/custody effects, set only on rider suspension.
+    suspension_effects: dict | None = None
 
 
 class AdminMerchantResponse(MerchantResponse):

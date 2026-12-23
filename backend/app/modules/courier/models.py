@@ -8,7 +8,11 @@ status for listing. Money is integer pesewas throughout.
 
 Slice 7 (money) records the cash-COD fee on quote/order (PENDING-ABDUL
 D9 recommended GH₵2.00, split rider/platform) and enforces the D4/D9
-recommended caps as config defaults until Abdul decides.
+recommended caps as config defaults until Abdul decides. Slice 8
+(claims) adds optional declared-value protection selection/fee
+(PENDING-ABDUL D4: 3% min GH₵5, acceptance to GH₵2,000 when protected)
+so the claims cover cap has a recorded source of truth; it is called
+"declared-value protection", never insurance (brief's regulatory note).
 """
 
 from datetime import datetime
@@ -114,6 +118,13 @@ class CourierQuote(Base):
     package_weight_kg: Mapped[float] = mapped_column(Numeric(6, 2), nullable=False)
     package_size_band: Mapped[str] = mapped_column(String(10), nullable=False)
     declared_value_pesewas: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0"
+    )
+    # Slice 8: optional declared-value protection (PENDING-ABDUL D4).
+    protection_selected: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false")
+    )
+    protection_fee_pesewas: Mapped[int] = mapped_column(
         Integer, nullable=False, server_default="0"
     )
     package_fragile: Mapped[bool] = mapped_column(
@@ -234,6 +245,13 @@ class CourierOrder(Base):
         Integer, nullable=False, server_default="0"
     )
     cod_fee_pesewas: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0"
+    )
+    # Slice 8: protection snapshot copied from the quote at confirm.
+    protection_selected: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false")
+    )
+    protection_fee_pesewas: Mapped[int] = mapped_column(
         Integer, nullable=False, server_default="0"
     )
     total_collectable_pesewas: Mapped[int] = mapped_column(Integer, nullable=False)
