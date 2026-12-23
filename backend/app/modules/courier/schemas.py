@@ -88,6 +88,9 @@ class CourierQuoteCreate(BaseModel):
     payment_method: PaymentMethod
     delivery_fee_payer: DeliveryFeePayer | None = None
     cod_amount_pesewas: int = Field(default=0, ge=0)
+    # Slice 8 (PENDING-ABDUL D4): optional declared-value protection,
+    # priced at quote time (3% of declared value, min GH₵5 by default).
+    declared_value_protection: bool = False
     leave_at_door: bool = False
     leave_at_door_instruction: str | None = Field(default=None, max_length=2000)
 
@@ -133,6 +136,8 @@ class CourierQuoteResponse(BaseModel):
     rider_earnings_estimate_pesewas: int
     cod_amount_pesewas: int
     cod_fee_pesewas: int = 0
+    protection_selected: bool = False
+    protection_fee_pesewas: int = 0
     total_collectable_pesewas: int
     currency: str
     payment_method: str
@@ -157,6 +162,8 @@ class CourierOrderResponse(BaseModel):
     delivery_fee_pesewas: int
     cod_amount_pesewas: int
     cod_fee_pesewas: int = 0
+    protection_selected: bool = False
+    protection_fee_pesewas: int = 0
     total_collectable_pesewas: int
     currency: str
     leave_at_door: bool

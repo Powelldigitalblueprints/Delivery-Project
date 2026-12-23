@@ -3,7 +3,10 @@
 Access is permission-based: ``riders.review`` / ``merchants.review`` (seeded
 on the ``admin`` role by migration 0007). Every decision records the actor on
 the entity (``reviewed_by``/``reviewed_at``) and appends an
-``admin_review_events`` audit row in the same transaction.
+``admin_review_events`` audit row in the same transaction. Slice 8:
+rider suspension runs through admin ops so its dispatch/custody
+effects (offer cancel/cascade, pre-pickup release, custody handover
+flag, offline) always happen — there is no effect-free suspend path.
 """
 
 from datetime import UTC, datetime
@@ -14,13 +17,17 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.core.database import get_db
 from app.modules.admin.models import AdminReviewEvent
+from app.modules.admin.ops import OpsError
+from app.modules.admin.ops import suspend_rider as suspend_rider_with_effects
 from app.modules.admin.schemas import (
     AdminMerchantResponse,
     AdminRiderResponse,
     ReviewDecisionRequest,
 )
+from app.modules.dispatch.service import DispatchConfig
 from app.modules.identity.dependencies import (
     PERMISSION_MERCHANTS_REVIEW,
     PERMISSION_RIDERS_REVIEW,
@@ -163,15 +170,32 @@ def suspend_rider(
     db: Session = Depends(get_db),
 ) -> AdminRiderResponse:
     rider = _get_rider(db, rider_id)
-    _apply_decision(
-        db,
-        actor=actor,
-        entity_type="RIDER",
-        entity=rider,
-        action="SUSPEND",
-        reason=payload.reason if payload else None,
-    )
-    return AdminRiderResponse.model_validate(rider)
+    if rider.status != "APPROVED":
+        raise HTTPException(
+            status_code=409,
+            detail=f"Cannot suspend an application in status {rider.status}",
+        )
+    settings = get_settings()
+    try:
+        effects = suspend_rider_with_effects(
+            db,
+            actor=actor,
+            rider=rider,
+            reason=payload.reason if payload else "",
+            dispatch_config=DispatchConfig.from_settings(settings),
+            sms_encryption_key=settings.notification_encryption_key,
+        )
+    except OpsError as error:
+        db.rollback()
+        raise HTTPException(
+            status_code=error.status_code,
+            detail={"code": error.code, "detail": str(error)},
+        ) from error
+    db.commit()
+    db.refresh(rider)
+    response = AdminRiderResponse.model_validate(rider)
+    response.suspension_effects = effects.details
+    return response
 
 
 @router.get("/merchants", response_model=list[AdminMerchantResponse])

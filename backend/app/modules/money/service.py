@@ -375,7 +375,13 @@ def prepaid_intent_for_order(
     provider: PaymentProvider | None = None,
     now: datetime | None = None,
 ) -> PaymentIntent:
-    """Intent for the prepaid delivery fee (sender pays before search)."""
+    """Intent for the prepaid delivery fee (sender pays before search).
+
+    Slice 8: a bought declared-value protection fee (PENDING-ABDUL D4)
+    is sender-paid at booking, so it rides on the same prepaid intent
+    into escrow and is earned into the claims reserve at settlement;
+    a pre-pickup cancel/no-rider refund returns it with the fee.
+    """
     if order.payment_method != "MOMO_PREPAID":
         raise MoneyError("Only MOMO_PREPAID orders take a prepaid intent")
     if order.payment_state == "PAID":
@@ -384,7 +390,7 @@ def prepaid_intent_for_order(
         db,
         order=order,
         purpose="PREPAID_DELIVERY_FEE",
-        amount_pesewas=order.delivery_fee_pesewas,
+        amount_pesewas=order.delivery_fee_pesewas + order.protection_fee_pesewas,
         payer_phone_e164=payer_phone_e164,
         idempotency_key=idempotency_key,
         config=config,
@@ -910,14 +916,40 @@ def settle_delivery_fee(
     """Earn the delivery fee on DELIVERED for prepaid / sender-pays COD.
 
     Recipient-pays COD already split the fee inside the collection
-    posting, so nothing settles here. Sender-pays COD draws on escrow
-    when the sender prepaid the fee by intent, else a receivable
-    (invoiced to wallet/next order, design §5).
+    posting, so only a bought protection fee settles there. Sender-pays
+    COD draws on escrow when the sender prepaid the fee by intent, else
+    a receivable (invoiced to wallet/next order, design §5). Slice 8:
+    the protection fee (PENDING-ABDUL D4) is earned into the claims
+    reserve, funding the cover it bought.
     """
     now = now or datetime.now(UTC)
+    protection_fee = order.protection_fee_pesewas
     if order.payment_method != "MOMO_PREPAID" and (
         quote.delivery_fee_payer == "RECIPIENT"
     ):
+        if protection_fee > 0:
+            escrow = -account_balance(db, order_escrow_account(order.id))
+            from_escrow = min(max(escrow, 0), protection_fee)
+            post_ledger(
+                db,
+                kind="PROTECTION_FEE_EARNED",
+                idempotency_key=f"protection-fee:{order.id}",
+                entries=[
+                    (order_escrow_account(order.id), from_escrow, 0),
+                    (
+                        customer_receivable_account(order.customer_user_id),
+                        protection_fee - from_escrow,
+                        0,
+                    ),
+                    (PLATFORM_CLAIMS_RESERVE, 0, protection_fee),
+                ],
+                order_id=order.id,
+                task_id=task.id,
+                rider_id=rider.id,
+                memo=f"Declared-value protection fee earned for {order.reference}",
+                now=now,
+            )
+            db.flush()
         return
     fee = order.delivery_fee_pesewas
     cod_fee = (
@@ -925,7 +957,7 @@ def settle_delivery_fee(
         if include_cod_fee and order.payment_method == "COD_CASH"
         else 0
     )
-    total = fee + cod_fee
+    total = fee + cod_fee + protection_fee
     escrow = -account_balance(db, order_escrow_account(order.id))
     from_escrow = min(max(escrow, 0), total)
     entries: list[EntryLine] = [
@@ -942,6 +974,8 @@ def settle_delivery_fee(
             config=config, include_cod_fee=cod_fee > 0,
         )
     )
+    if protection_fee > 0:
+        entries.append((PLATFORM_CLAIMS_RESERVE, 0, protection_fee))
     post_ledger(
         db,
         kind="DELIVERY_FEE_EARNED",

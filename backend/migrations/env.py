@@ -6,13 +6,14 @@ from sqlalchemy import engine_from_config, pool
 from app.core.config import get_settings
 from app.core.database import Base
 from app.modules.admin import models as admin_models  # noqa: F401
+from app.modules.claims import models as claim_models  # noqa: F401
 from app.modules.courier import models as courier_models  # noqa: F401
 from app.modules.customers import models as customer_models  # noqa: F401
 from app.modules.deliveries import models as delivery_models  # noqa: F401
 from app.modules.dispatch import models as dispatch_models  # noqa: F401
 from app.modules.identity import models as identity_models  # noqa: F401
-from app.modules.jobs import models as job_models  # noqa: F401
 from app.modules.identity import notifications as notification_models  # noqa: F401
+from app.modules.jobs import models as job_models  # noqa: F401
 from app.modules.merchants import models as merchant_models  # noqa: F401
 from app.modules.money import models as money_models  # noqa: F401
 from app.modules.riders import models as rider_models  # noqa: F401

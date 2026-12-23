@@ -114,3 +114,29 @@ class MoneyConfig:
             return self.cod_momo_max_per_order_pesewas
         return None
 
+    # --- Slice 8 claims helpers (PENDING-ABDUL D4 recommended) ------
+
+    def declared_value_cap_for(self, *, protection_selected: bool) -> int:
+        """Acceptance cap: protected parcels may declare more (D4)."""
+        if protection_selected:
+            return self.liability_protected_max_declared_pesewas
+        return self.liability_max_declared_pesewas
+
+    def protection_fee_for(self, declared_value_pesewas: int) -> int:
+        """3% of declared value, minimum GH₵5, rounded up (D4)."""
+        raw = declared_value_pesewas * self.liability_protection_rate_bps
+        fee = -(-raw // 10000)  # ceil to the pesewa, never undercharge
+        return max(self.liability_protection_min_pesewas, fee)
+
+    def cover_cap_for(
+        self, *, declared_value_pesewas: int, protection_selected: bool
+    ) -> int:
+        """Goods cover cap: included cover, or full declared value when
+        protection was bought (still bounded by the protected cap).
+        Declared value binds both ways (brief worked example)."""
+        if protection_selected:
+            return min(
+                declared_value_pesewas,
+                self.liability_protected_max_declared_pesewas,
+            )
+        return min(declared_value_pesewas, self.liability_included_cover_pesewas)

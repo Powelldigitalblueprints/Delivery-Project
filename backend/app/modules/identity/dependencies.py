@@ -78,6 +78,12 @@ PERMISSION_MERCHANTS_REVIEW = "merchants.review"
 PERMISSION_MONEY_RECONCILE = "money.reconcile"
 PERMISSION_MONEY_PAYOUT = "money.payout"
 PERMISSION_MONEY_REFUND = "money.refund"
+# Slice 8 claims/admin-ops permissions (seeded to the admin role by
+# migration 0014); each admin endpoint names exactly one.
+PERMISSION_CLAIMS_REVIEW = "claims.review"
+PERMISSION_CLAIMS_PAY = "claims.pay"
+PERMISSION_DELIVERIES_OPS = "deliveries.ops"
+PERMISSION_DELIVERIES_AUDIT = "deliveries.audit"
 
 
 def user_has_permission(db: Session, user_id: UUID, permission_key: str) -> bool:

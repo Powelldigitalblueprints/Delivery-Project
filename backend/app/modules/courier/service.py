@@ -101,6 +101,12 @@ class DeclaredValueExceedsCap(CourierError):
     status_code = 422
 
 
+class ProtectionRequiresDeclaredValue(CourierError):
+    # Slice 8, PENDING-ABDUL D4: protection prices off declared value.
+    code = "PROTECTION_REQUIRES_DECLARED_VALUE"
+    status_code = 422
+
+
 def _normalize_phone(value: str) -> str:
     try:
         return normalize_ghana_mobile_number(value)
@@ -123,12 +129,26 @@ def create_quote(
     money_config = money_config or MoneyConfig()
     # PENDING-ABDUL D4/D9 recommended caps, enforced as config defaults:
     # above-cap parcels/COD are refused at quote, never silently carried.
-    declared_cap = money_config.liability_max_declared_pesewas
+    # Slice 8: buying declared-value protection raises the acceptance
+    # cap to the protected maximum (brief D4 recommended).
+    protection_selected = payload.declared_value_protection
+    declared_cap = money_config.declared_value_cap_for(
+        protection_selected=protection_selected
+    )
     if payload.package.declared_value_pesewas > declared_cap:
         raise DeclaredValueExceedsCap(
             "Declared value exceeds the accepted cap of "
             f"{declared_cap} pesewas"
         )
+    if protection_selected and payload.package.declared_value_pesewas <= 0:
+        raise ProtectionRequiresDeclaredValue(
+            "Declared-value protection requires a declared value above zero"
+        )
+    protection_fee = (
+        money_config.protection_fee_for(payload.package.declared_value_pesewas)
+        if protection_selected
+        else 0
+    )
     cod_limit = money_config.cod_limit_for(payload.payment_method)
     if cod_limit is not None and payload.cod_amount_pesewas > cod_limit:
         raise CodLimitExceeded(
@@ -148,6 +168,9 @@ def create_quote(
     # stated at booking: collectable at the door only when the recipient
     # is the fee payer.
     cod_fee = money_config.cod_fee_for(payload.payment_method)
+    # The protection fee is sender-paid at booking (prepaid intent, or
+    # escrow/receivable at settlement for COD); it is never part of the
+    # door-collectable total, whoever pays the delivery fee.
     total_collectable = payload.cod_amount_pesewas + (
         delivery_fee + cod_fee if payload.delivery_fee_payer == "RECIPIENT" else 0
     )
@@ -178,6 +201,8 @@ def create_quote(
         package_weight_kg=Decimal(str(payload.package.weight_kg)),
         package_size_band=payload.package.size_band,
         declared_value_pesewas=payload.package.declared_value_pesewas,
+        protection_selected=protection_selected,
+        protection_fee_pesewas=protection_fee,
         package_fragile=payload.package.fragile,
         package_photo_key=payload.package.photo_key,
         attestation_version=payload.package.attestation_version,
@@ -305,6 +330,8 @@ def confirm_order(
         delivery_fee_pesewas=quote.delivery_fee_pesewas,
         cod_amount_pesewas=quote.cod_amount_pesewas,
         cod_fee_pesewas=quote.cod_fee_pesewas,
+        protection_selected=quote.protection_selected,
+        protection_fee_pesewas=quote.protection_fee_pesewas,
         total_collectable_pesewas=quote.total_collectable_pesewas,
         currency=quote.currency,
         pickup_code_hash=hash_code(
