@@ -207,3 +207,102 @@ Suggested controlled investigation:
 5. Uber Eats Orders training guide: https://tb-static.uber.com/prod/udam-assets/c08bf9fb-f23e-53d4-b98d-fbe5b1c281a4.pdf
 6. Uber Eats merchant-owned courier Delivery Manager: https://help.uber.com/en-AU/merchants-and-restaurants/article/verwalten-von-lieferungen-mit-eigenen-kurierinnen-nutzen-sie-ihren-eigenen-kurierin-byoc%C2%A0%E2%80%93-delivery-manager?nodeId=5c0c5495-d3d4-487f-9791-bbf3e9b9152c
 7. REA repository and setup: https://github.com/morluto/rea
+
+---
+
+## Batches 4–6 desk research (policy-stated, not observed) — 23 Dec 2026
+
+Added 23 December 2026. Abdul's decision: desk research only for now, no live order.
+Everything in this section is **policy-stated** (Uber Help/terms/developer docs and Ghana
+market sources), **not observed** in the Accra app. Batches 1–3 of the REA inspection
+(booking/location, pricing/payment, review/package conditions/prohibited items) remain the
+only observed evidence. Most Uber help pages are not Ghana-specific; Ghana figures are
+flagged and need in-app confirmation.
+
+### Batch 4 — assignment / dispatch (policy-stated)
+
+- Courier request behaves like a ride request: a nearby driver/rider gets an offer card and
+  may accept or decline. Drivers may cancel for any reason — package too heavy/large,
+  poorly packaged, prohibited item.
+- Pickup/dropoff addresses cannot be changed after the request is confirmed.
+- Sender/receiver name + phone must be entered up front; this is what enables the delivery PIN.
+- Ghana (third-party source, verify in app): package value under GH₵280, under 15 kg, fits
+  car trunk or bike topbox; banned: letters, alcohol, medication, dangerous/illegal items.
+- Fare = base + time + distance, surge may apply (driver-side page). No published Ghana
+  rate card found.
+
+### Batch 5 — tracking / communication (policy-stated)
+
+- Both sender and recipient can track in-app; sender is advised to share the trip so the
+  recipient can follow live.
+- In-app call/message to the driver while the delivery is active.
+- Recipient is expected to meet the rider at the curb/door; leave-at-door only on the
+  sender's written in-app instruction — never on a verbal ask alone.
+- If the recipient is not there within ~5 minutes of arrival, the rider contacts the sender
+  to coordinate drop-off or return; return trip fare is added to the total.
+- PIN problems: rider uses in-app help to reach the sender; if the recipient is present but
+  cannot give the PIN, "Deliver without PIN" exists as a fallback; if the recipient is
+  absent, "Unable to deliver" + support.
+
+### Batch 6 — completion / verification (policy-stated)
+
+- Delivery PIN: 4-digit, shown in the sender's app and shared with the recipient, who gives
+  it to the rider; rider enters it to conclude the trip with a confirmation. PIN is drop-off
+  only (not pickup), optional, and — important for Ghana cash habits — available only with
+  digital payment methods, not cash.
+- No package insurance: loss/damage/theft of the item is not covered. Damage claim = photo +
+  description within 3 business days, remedy is a refund of the delivery cost only.
+- Undeliverable package: return to sender at sender's cost; if return is impossible it may be
+  left at the pickup location, a Greenlight Hub where one exists, or the delivery
+  address/safe place by agreement; redelivery/disposal costs also fall on the sender
+  (fraud/negligence by the rider excepted).
+- Sender cancelling attracts a cancellation fee under Uber's general cancellation policies
+  (amount not stated on the pages found — Ghana figure still unknown).
+
+### Ghana market context (Sept–Oct 2026 sources)
+
+- App couriers in Ghana (Yango Delivery, Bolt Send, Uber Courier): price shown in-app before
+  booking; none of the three Ghana pages offers cash-on-delivery collection — sellers must
+  take MoMo before handover. Project Delivery's README already promises COD: that is a real
+  differentiator, not a copycat feature.
+- Local benchmarks: Accra flat-rate courier ~GH₵25 (24h) / GH₵30 (same day); dedicated
+  motorbike courier from ~GH₵35 within a zone, with per-delivery proof and COD built in.
+- One Accra Uber Courier example (Nov 2026 promo video): quoted GH₵28, settled GH₵22 with a
+  discount code; motorbike rider, package in bike storage. Anecdote, not a rate.
+
+### Design implications for Project Delivery
+
+1. PIN verification must work with COD/MoMo, not only card — Uber's digital-payment-only PIN
+   is a gap we can beat.
+2. Keep the "deliver without PIN" fallback but log it as an exception state, never a silent
+   completion.
+3. 5-minute recipient wait → sender contact → return-with-fee is a clean rule set to adopt
+   and price explicitly.
+4. Leave-at-door requires written in-app instruction; capture that consent in the order record.
+5. State machine needs: searching, assigned, arriving-pickup, picked-up, en-route,
+   arriving-dropoff, delivered (PIN / without-PIN), unable-to-deliver, returning, returned,
+   cancelled-by-sender/rider.
+6. Liability stance must be decided before launch: Uber disclaims package insurance entirely;
+   a Ghanaian platform promising COD + proof of delivery will be expected to do better —
+   price the risk or cap declared value.
+7. Address immutability after confirm is worth copying (prevents mid-trip rerouting fraud),
+   with a support-mediated exception path.
+
+### Still unknown (needs the live run or in-app check later)
+
+- Ghana cancellation fee amount and free-cancel window.
+- What the rider card shows in Accra (photo, plate, rating) and ETA behaviour.
+- Notification wording/timing; recipient tracking view without an account.
+- Whether PIN is actually offered in Ghana and on which payment methods.
+- Final charge vs quote behaviour; rating/tip prompts for courier in Ghana.
+
+### Sources for this section
+
+- Uber Help: How does Uber Courier work? / Package delivery FAQ / I had an issue with my
+  package delivery / Courier Delivery FAQ (driver side) / Package delivery with Uber
+  (driver side)
+- Uber Connect Terms and Conditions (Tanzania supplemental terms — closest African terms
+  found; Ghana terms not located)
+- Uber Developers: Pincode verification guide
+- GoldChest GH Uber Ghana guide (Oct 2026); Maxme delivery-for-sellers Ghana guide
+  (Sept 2026); Mckot vs Uber/Bolt comparison (June 2026)
