@@ -1,0 +1,68 @@
+import { PRICING, type PaymentMethod } from "./pricing";
+
+/** Ghana mobile: 0XX XXX XXXX or +233 XX XXX XXXX (backend normalises to E.164). */
+export function isValidGhanaPhone(raw: string): boolean {
+  const digits = raw.replace(/[\s-]/g, "");
+  return /^(\+233|0)[235]\d{8}$/.test(digits);
+}
+export const normalizeGhanaPhone = (raw: string): string => {
+  const digits = raw.replace(/[\s-]/g, "");
+  return digits.startsWith("0") ? `+233${digits.slice(1)}` : digits;
+};
+
+/** Backend pattern: ^[A-Z]{2}-\d{3,4}-\d{4}$ e.g. GA-123-4567. Optional field. */
+export const isValidGhanaPost = (raw: string): boolean =>
+  raw.trim() === "" || /^[A-Z]{2}-\d{3,4}-\d{4}$/.test(raw.trim().toUpperCase());
+
+export const isValidOtp = (raw: string): boolean => /^\d{6}$/.test(raw.trim());
+export const isValidPin = (raw: string): boolean => /^\d{4}$/.test(raw.trim());
+
+export interface BookingDraft {
+  senderName: string; senderPhone: string;
+  recipientName: string; recipientPhone: string;
+  pickupArea: string; pickupAddress: string; pickupLandmark: string;
+  pickupLat: number; pickupLng: number;
+  dropoffArea: string; dropoffAddress: string; dropoffLandmark: string;
+  ghanaPostGps: string; dropoffLat: number; dropoffLng: number;
+  category: string; description: string; weightKg: number; sizeBand: string;
+  declaredValuePesewas: number; protectionSelected: boolean; fragile: boolean;
+  prohibitedAttested: boolean;
+  paymentMethod: PaymentMethod; deliveryFeePayer: "SENDER" | "RECIPIENT";
+  codAmountPesewas: number;
+}
+
+/** Returns field -> message. Mirrors backend CourierQuoteCreate rules. */
+export function validateBooking(d: BookingDraft): Record<string, string> {
+  const e: Record<string, string> = {};
+  if (!d.senderName.trim()) e.senderName = "Enter your name.";
+  if (!isValidGhanaPhone(d.senderPhone)) e.senderPhone = "Enter a valid Ghana mobile number.";
+  if (!d.recipientName.trim()) e.recipientName = "Enter the recipient's name.";
+  if (!isValidGhanaPhone(d.recipientPhone)) e.recipientPhone = "Enter the recipient's Ghana mobile number.";
+  if (!d.pickupAddress.trim()) e.pickupAddress = "Describe the pickup place.";
+  if (!d.pickupLandmark.trim()) e.pickupLandmark = "Add a nearby landmark — riders navigate by landmark.";
+  if (!d.dropoffAddress.trim()) e.dropoffAddress = "Describe the delivery place.";
+  if (!d.dropoffLandmark.trim()) e.dropoffLandmark = "Add a nearby landmark — riders navigate by landmark.";
+  if (!isValidGhanaPost(d.ghanaPostGps)) e.ghanaPostGps = "GhanaPost code must look like GA-123-4567.";
+  if (!d.description.trim()) e.description = "Say what is in the parcel.";
+  if (!(d.weightKg > 0 && d.weightKg <= 15)) e.weightKg = "Motorcycle limit is 15 kg.";
+  if (!d.prohibitedAttested) e.prohibitedAttested = "You must confirm no prohibited items.";
+  const declaredCap = d.protectionSelected
+    ? PRICING.protectedMaxDeclaredPesewas : PRICING.maxDeclaredPesewas;
+  if (d.declaredValuePesewas > declaredCap)
+    e.declaredValue = d.protectionSelected
+      ? "Declared value cannot exceed GH₵2,000 even with protection."
+      : "Declared value over GH₵500 needs protection (covers up to GH₵2,000).";
+  if (d.protectionSelected && d.declaredValuePesewas <= 0)
+    e.declaredValue = "Protection needs a declared value above GH₵0.";
+  if (d.paymentMethod === "MOMO_PREPAID" && d.codAmountPesewas > 0)
+    e.codAmount = "Prepaid orders cannot carry a COD amount.";
+  if (d.paymentMethod === "COD_CASH" && d.codAmountPesewas > PRICING.codCashMaxPesewas)
+    e.codAmount = "Cash on delivery is capped at GH₵500 per order. Use COD MoMo for more.";
+  if (d.paymentMethod === "COD_MOMO" && d.codAmountPesewas > PRICING.codMomoMaxPesewas)
+    e.codAmount = "COD MoMo is capped at GH₵2,000 per order.";
+  if (d.paymentMethod !== "MOMO_PREPAID" && d.codAmountPesewas <= 0)
+    e.codAmount = "Enter the amount the recipient will pay for the goods.";
+  return e;
+}
+export const isValidBooking = (d: BookingDraft): boolean =>
+  Object.keys(validateBooking(d)).length === 0;
