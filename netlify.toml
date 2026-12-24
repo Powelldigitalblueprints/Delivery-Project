@@ -1,4 +1,10 @@
-# YenkoPa PWA on Netlify — CONFIG ONLY, no site created yet.
+# YenkoPa PWA on Netlify FREE plan — CONFIG ONLY, no site created yet.
+# Free is credit-based (verified 2026-12-24): 300 credits/month hard
+# limit; production deploy = 15 credits, bandwidth 20 credits/GB
+# (~15 GB max if nothing else), requests 2 credits/10k. Custom domain
+# + SSL included, 1 concurrent build. Ration production deploys
+# (~10/month leaves headroom for traffic); deploy previews are free,
+# so preview first, publish deliberately.
 # Abdul creates the site in his own Netlify account when spend is
 # approved (see docs/deploy-staging.md). No secrets ever go here:
 # VITE_* values are compiled into the public bundle.

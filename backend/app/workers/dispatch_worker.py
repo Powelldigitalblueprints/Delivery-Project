@@ -6,6 +6,7 @@ and expires searches past the D5 10-minute no-rider timeout.
 """
 
 import logging
+import threading
 import time
 
 from app.core.config import get_settings
@@ -15,12 +16,19 @@ from app.modules.dispatch.service import DispatchConfig, sweep
 logger = logging.getLogger(__name__)
 
 
-def run_forever(poll_seconds: float = 2.0) -> None:
+def _wait(seconds: float, stop_event: threading.Event | None) -> None:
+    if stop_event is None:
+        time.sleep(seconds)
+    else:
+        stop_event.wait(seconds)
+
+
+def run_forever(poll_seconds: float = 2.0, stop_event: threading.Event | None = None) -> None:
     """Continuously run dispatch sweeps until the process is stopped."""
     settings = get_settings()
     config = DispatchConfig.from_settings(settings)
     session_factory = get_session_factory()
-    while True:
+    while stop_event is None or not stop_event.is_set():
         try:
             with session_factory() as db:
                 counts = sweep(
@@ -32,10 +40,10 @@ def run_forever(poll_seconds: float = 2.0) -> None:
             if counts["offered"] or counts["expired_no_rider"] or counts["cancelled"]:
                 logger.info("Dispatch sweep: %s", counts)
             else:
-                time.sleep(poll_seconds)
+                _wait(poll_seconds, stop_event)
         except Exception:
             logger.exception("Dispatch worker iteration failed")
-            time.sleep(max(poll_seconds, 2.0))
+            _wait(max(poll_seconds, 2.0), stop_event)
 
 
 if __name__ == "__main__":

@@ -1,3 +1,6 @@
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -8,11 +11,34 @@ from app.core.logging import configure_logging
 settings = get_settings()
 configure_logging(settings.log_level)
 
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    # Free-pilot hooks, both default off (see Settings): startup
+    # migrations replace the shell step Render free doesn't offer,
+    # and in-process worker threads replace the paid worker service.
+    if settings.run_migrations_on_startup:
+        from app.core.startup import run_startup_migrations
+
+        run_startup_migrations()
+    if settings.run_workers_in_process:
+        from app.workers.in_process import start_in_process_workers, stop_in_process_workers
+
+        start_in_process_workers()
+        try:
+            yield
+        finally:
+            stop_in_process_workers()
+    else:
+        yield
+
+
 app = FastAPI(
     title=settings.app_name,
     version="0.1.0",
     debug=settings.debug,
     description="API for courier delivery and merchant marketplace operations.",
+    lifespan=lifespan,
 )
 
 app.add_middleware(

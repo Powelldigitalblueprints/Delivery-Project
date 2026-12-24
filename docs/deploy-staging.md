@@ -1,7 +1,9 @@
 # YenkoPa staging deployment runbook
 
-Config only until Abdul approves spend. Nothing in this repo creates
-accounts, services, or charges. When he says go, this is the sequence.
+Config only; nothing in this repo creates accounts, services, or
+charges. Abdul chose Netlify free + Render free for the pilot
+(2026-12-24) — start with **Free pilot** at the end of this file.
+The paid sequence below is the upgrade path.
 
 ## Cost table (pilot, verify at apply time)
 
@@ -16,8 +18,9 @@ accounts, services, or charges. When he says go, this is the sequence.
 | Bachs | 3.5% of MoMo collections, no cap | usage |
 
 Pilot envelope: roughly **$20–33/month** before SMS/payment usage.
-Free tiers are deliberately not used: free web services sleep (kills
-dispatch offers) and free Postgres expires (kills the pilot).
+Superseded for the pilot by Abdul's free-tier decision — see
+**Free pilot** below for limits and upgrade triggers. This paid
+table is the upgrade target.
 
 ## 1. Render (Abdul's own account — not Powell's, not Collins's)
 
@@ -163,3 +166,70 @@ material against the GH₵2–6 platform take.
   workflow files; Abdul adds them via the GitHub web editor.
 - ORC/trademark, social handles, Play Console (deferred by Abdul;
   building first).
+
+## Free pilot (Netlify free + Render free — Abdul, 2026-12-24)
+
+### Verified limits (official docs, 2026-12-24)
+
+| Piece | Free limit | What it means for YenkoPa |
+|---|---|---|
+| Render web | Sleeps after 15 min idle; wake up to ~1 min; 750 instance-hours/workspace/mo; 1 instance; no shell/jobs/disk | First request after sleep is slow — a rider offer created then can miss its 25s window. Keep-warm ping (below) or rider-app warm-up on open. |
+| Render worker/cron | Do not exist on free | Dispatch sweep + SMS outbox + Bachs reconciler run as threads in the API (`RUN_WORKERS_IN_PROCESS=true`); they pause while it sleeps. Single-instance guard in code. |
+| Render Postgres | 1 GB, **expires 30 days after creation**, 14-day grace, then deleted; no backups | **Day-25 trigger:** export + upgrade/migrate before expiry. Calendar it the day the DB is created. |
+| Migrations | No shell, `preDeployCommand` is paid | `RUN_MIGRATIONS_ON_STARTUP=true`: idempotent `alembic upgrade head` before serving; failure = no traffic. |
+| Netlify | 300 credits/mo hard limit; prod deploy 15, bandwidth 20/GB, requests 2/10k; custom domain + SSL; 1 concurrent build | ~10 prod deploys/mo leaves traffic headroom; previews free — preview first, publish deliberately. |
+
+Database alternative: **Neon free** (PostGIS supported, 1 GB/project,
+scale-to-zero after 5 min, wakes <1s, no expiry) removes the 30-day
+cliff; Supabase free pauses after 7 idle days (worse). Default stays
+Render free DB per Abdul's instruction; switching is just a new
+`DATABASE_URL` (scheme `postgresql+psycopg://`, add `?sslmode=require`
+for Neon) + restart (startup migrations rebuild the schema; data
+needs a pg_dump/restore if any exists).
+
+Keep-warm: an external uptime pinger hitting `/health/live` every
+10 min keeps the instance awake but burns ~720–744 of the 750 free
+hours — only viable if no other free service runs in the workspace.
+Check the pinger's and Render's terms before relying on it; the
+honest alternative is accepting cold starts during a controlled
+pilot with known riders (open the rider app a minute before shifts).
+
+### Click sequence (Abdul's accounts, $0)
+
+1. Render → New → Blueprint → connect Delivery-Project `main`.
+   Blueprint creates free API + free Postgres (Frankfurt). Note the
+   **DB creation date + 25 days** in your calendar immediately.
+2. Fill every `sync: false` env var on the API service (secrets
+   generated locally, never chat/git). `DATABASE_URL` = internal
+   string with scheme `postgresql+psycopg://`.
+   Leave `PAYMENT_PROVIDER=fake`, `BACHS_ENABLED=false`,
+   `ARKESEL_SANDBOX=true`. Toggles `RUN_WORKERS_IN_PROCESS` and
+   `RUN_MIGRATIONS_ON_STARTUP` are already `true` in the blueprint.
+3. Deploy. Startup runs migrations 0001–0014; check logs for
+   "Startup migrations complete" and "In-process workers started".
+   `/health/live` must answer (first hit may take ~1 min).
+4. Netlify → Add new site → import repo (reads `netlify.toml`).
+   Set `VITE_API_BASE_URL=https://<api>.onrender.com/api/v1` and
+   `VITE_USE_MOCKS=false` in the Netlify UI, then deploy.
+5. First admin: register via OTP in the PWA, then grant admin via
+   the database's external connection string from your laptop
+   (SQL in §3) — free plan has no shell, external PSQL is the route.
+6. Run the 8 smoke tests (§8). Then Bachs separate access + webhook
+   (§6) and the small live proof on Abdul's approval; Arkesel
+   sandbox off once YENKOPA sender ID + credits are ready (§7).
+7. DNS at Spaceship (§5): yenkopa.com/www → Netlify,
+   api.yenkopa.com → Render, yenkopa.app → redirect; update CORS,
+   `TRACKING_SHARE_BASE_URL`, Bachs success/cancel URLs.
+
+### Upgrade triggers (any one = move to paid shape above)
+
+- **First real COD money** held for a sender — free DB has no
+  backups and an expiry; real ledger money deserves paid Postgres.
+- **DB day 25** — export and upgrade/migrate before day-30 expiry.
+- **Cold-start complaints** or a missed offer blamed on sleep.
+- Netlify credits running out mid-month, or pilot outgrows
+  known-rider controlled tests.
+
+Upgrade = starter API + starter worker + paid Postgres (paid table
+at top), both free-pilot toggles `false`, explicit migration step
+restored. No code change needed beyond env.
