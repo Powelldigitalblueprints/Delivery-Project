@@ -1,0 +1,146 @@
+# YenkoPa staging/pilot blueprint — CONFIG ONLY.
+# Nothing here deploys until Abdul approves spend and applies the
+# blueprint in his own Render account (see docs/deploy-staging.md).
+# Secrets are sync:false — Abdul enters every value himself in Render.
+# Region: frankfurt is Render's closest region to Accra (lower latency
+# than US regions; same region family Powell already uses).
+# Plans target the approved pilot envelope of roughly $20-33/month:
+# API starter + worker starter + smallest paid Postgres. Verify current
+# Render pricing at apply time; free tiers are NOT used (free web
+# services sleep, free Postgres expires — both fatal for dispatch).
+
+databases:
+  - name: yenkopa-db
+    plan: basic-256mb
+    region: frankfurt
+    postgresMajorVersion: "16"
+    # PostGIS: migration 0010 runs CREATE EXTENSION IF NOT EXISTS
+    # postgis. Render Postgres supports PostGIS; if the extension
+    # creation is refused, enable it from the Render dashboard/PSQL
+    # shell as the database owner before running migrations.
+
+services:
+  - type: web
+    name: yenkopa-api
+    runtime: python
+    region: frankfurt
+    plan: starter
+    rootDir: backend
+    buildCommand: pip install .
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health/live
+    autoDeploy: false
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12"
+      - key: APP_NAME
+        value: YenkoPa API
+      - key: APP_ENV
+        value: staging
+      - key: DEBUG
+        value: "false"
+      - key: LOG_LEVEL
+        value: INFO
+      # Paste the Render internal connection string with the scheme
+      # changed to postgresql+psycopg:// (SQLAlchemy needs the driver
+      # named; psycopg[binary] is already a dependency).
+      - key: DATABASE_URL
+        sync: false
+      - key: CORS_ORIGINS
+        value: '["https://yenkopa.com","https://www.yenkopa.com","https://yenkopa.app"]'
+      - key: TRACKING_SHARE_BASE_URL
+        value: https://yenkopa.com
+      # --- secrets: Abdul enters these himself, never in git/chat ---
+      - key: JWT_SECRET_KEY
+        sync: false
+      - key: OTP_PEPPER
+        sync: false
+      - key: DELIVERY_CODE_PEPPER
+        sync: false
+      - key: NOTIFICATION_ENCRYPTION_KEY
+        sync: false
+      - key: ARKESEL_API_KEY
+        sync: false
+      - key: ARKESEL_SENDER_ID
+        value: YENKOPA
+      - key: ARKESEL_SANDBOX
+        value: "true"
+      # --- Bachs (pilot on Powell account, separate YenkoPa access) ---
+      # Keep disabled until staging smoke tests pass, then flip both.
+      - key: PAYMENT_PROVIDER
+        value: fake
+      - key: BACHS_ENABLED
+        value: "false"
+      - key: BACHS_API_KEY
+        sync: false
+      - key: BACHS_WEBHOOK_SECRET
+        sync: false
+      - key: BACHS_WEBHOOK_SECRET_PREV
+        sync: false
+      - key: BACHS_BASE_URL
+        value: https://api.bachs.io
+      - key: BACHS_FEE_BPS
+        value: "350"
+      - key: BACHS_SUCCESS_URL
+        value: https://yenkopa.com/book/payment-return
+      - key: BACHS_CANCEL_URL
+        value: https://yenkopa.com/book/payment-return
+      # Storage provider unchosen: presign endpoints fail closed 501.
+      - key: STORAGE_PROVIDER
+        value: none
+
+  - type: worker
+    name: yenkopa-worker
+    runtime: python
+    region: frankfurt
+    plan: starter
+    rootDir: backend
+    buildCommand: pip install .
+    # One worker service runs all three loops for the pilot:
+    # dispatch sweep, SMS outbox, Bachs reconciler. Split into
+    # separate services only when volume justifies the spend.
+    startCommand: >-
+      python -m app.workers.dispatch_worker &
+      python -m app.workers.notification_worker &
+      python -m app.workers.payment_reconciler_worker &
+      wait -n
+    autoDeploy: false
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12"
+      - key: APP_ENV
+        value: staging
+      - key: DEBUG
+        value: "false"
+      - key: LOG_LEVEL
+        value: INFO
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET_KEY
+        sync: false
+      - key: OTP_PEPPER
+        sync: false
+      - key: DELIVERY_CODE_PEPPER
+        sync: false
+      - key: NOTIFICATION_ENCRYPTION_KEY
+        sync: false
+      - key: ARKESEL_API_KEY
+        sync: false
+      - key: ARKESEL_SENDER_ID
+        value: YENKOPA
+      - key: ARKESEL_SANDBOX
+        value: "true"
+      - key: PAYMENT_PROVIDER
+        value: fake
+      - key: BACHS_ENABLED
+        value: "false"
+      - key: BACHS_API_KEY
+        sync: false
+      - key: BACHS_WEBHOOK_SECRET
+        sync: false
+      - key: BACHS_BASE_URL
+        value: https://api.bachs.io
+      - key: BACHS_FEE_BPS
+        value: "350"
+      - key: TRACKING_SHARE_BASE_URL
+        value: https://yenkopa.com

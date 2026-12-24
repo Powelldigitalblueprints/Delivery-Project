@@ -1,0 +1,42 @@
+# YenkoPa PWA on Netlify — CONFIG ONLY, no site created yet.
+# Abdul creates the site in his own Netlify account when spend is
+# approved (see docs/deploy-staging.md). No secrets ever go here:
+# VITE_* values are compiled into the public bundle.
+
+[build]
+  base = "frontend"
+  command = "npm run build"
+  publish = "dist"
+
+[build.environment]
+  NODE_VERSION = "20"
+  # Staging defaults: point at the Render API and turn mocks OFF only
+  # once staging is live. Override per-context in the Netlify UI.
+  # VITE_API_BASE_URL = "https://yenkopa-api.onrender.com/api/v1"
+  # VITE_USE_MOCKS = "false"
+
+# SPA fallback: every route serves the app shell (booking, tracking
+# share links /track/:token, rider, admin are client-side routes).
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "strict-origin-when-cross-origin"
+    X-Frame-Options = "DENY"
+    Permissions-Policy = "geolocation=(self), camera=(self)"
+
+# Hashed build assets can cache forever; the shell must not.
+[[headers]]
+  for = "/assets/*"
+  [headers.values]
+    Cache-Control = "public, max-age=31536000, immutable"
+
+[[headers]]
+  for = "/index.html"
+  [headers.values]
+    Cache-Control = "no-cache"
