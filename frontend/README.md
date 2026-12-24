@@ -1,13 +1,13 @@
-# YenkoPa frontend (F3 rider job flow, stacked on F2)
+# YenkoPa frontend (F4 admin live, stacked on F3)
 
 **YenkoPa — let's go well. Pay at the door.**
 
 React + Vite + TypeScript PWA serving four surfaces from one codebase:
 customer booking, recipient tracking (`/t/:token`), rider, admin.
 Plan: `delivery-project-frontend-deployment-plan-2026-12-23.md`
-(F1 shell, F2 maps, F3 rider). Stacked PR: base `feat/f2-map-tracking`.
+(F1 shell, F2 maps, F3 rider, F4 admin). Stacked PR: base `feat/f3-rider-job-flow`.
 Backend contracts verified against `main` on 2026-12-24
-(slices 1/4/5/7 rider endpoints).
+(slices 1/4/5/7 rider + slice 8 admin/claims/money endpoints).
 
 ## Run
 
@@ -73,7 +73,16 @@ No secrets belong in this app or in `.env` files committed to the repo.
   earnings in mock. Mock mode simulates a full SAMPLE job offer→delivered
   incl. COD (pickup code 2468, PIN 1357; decline cascades to a second
   offer; 5-min wait fast-forwarded and labelled).
-- Admin shell: board/queue placeholders mapped to real endpoints (F4).
+- F4 admin cockpit (`/admin`, lazy): live board (multi-rider/task OSM map,
+  alerts stale>60s/searching>5m/stuck>45m/cash-cap, dispatch monitor),
+  task list/detail timeline + force-transition (exhaustive slice-8 edges,
+  proof edges never forceable) / reassign (custody note post-pickup),
+  rider approve/reject/suspend with suspension effects + document status,
+  locked-code unlock, without-PIN disposition, claims queue (D4
+  entitlement = min(claimed, cover cap) + fee refund; start-review/
+  approve/reject/pay), COD/remit reconciliation + payout batch + refund,
+  read-only pricing config, audit + contact-reveals (D7). Role-gated:
+  backend enforces one permission per endpoint; 401/403 surfaced.
 - PWA: manifest + hand-written service worker caching the shell only —
   API/tracking responses are never cached; booking fails honestly offline.
 - Pilot geofence warning (Osu–Cantonments–Labadi–Airport Residential).
@@ -102,7 +111,13 @@ No secrets belong in this app or in `.env` files committed to the repo.
   pre-pickup cancel/release endpoint (service exists, no route); rider
   cannot initiate return after unable-to-deliver (sender/system only, by
   design — UI waits and polls).
-- Admin queues wired live: **F4**. Paystack live MoMo + webhook proof: **F5**
+- Admin backend gaps (flagged in UI, SAMPLE in mock): no live-board/
+  task-list/detail/dispatch-monitor/rider-location endpoint; no rider
+  document review or signed-URL viewing (storage keys only); no pricing/
+  config endpoint (env-only, read-only mirror shown); audit log write-only
+  (contact-reveals readable); `/auth/me` returns no permissions for UI
+  gating; no admin remit-on-behalf/write-off; payout/refund create-only.
+  Paystack live MoMo + webhook proof: **F5**
   (backend MoMo is still a stub; COD-MoMo 1.95% sender fee is display-only
   until backend settlement carries it — `cod_fee_pesewas` is 0 for COD_MOMO).
 - Quote ETA is a frontend estimate (backend quote has no ETA field).

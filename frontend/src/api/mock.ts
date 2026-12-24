@@ -8,10 +8,12 @@ import { quoteBreakdown, type LatLng } from "../lib/pricing";
 import { mockRiderAt } from "../lib/mockRider";
 import { ApiError } from "./client";
 import type {
-  CourierOrderResponse, CourierQuoteCreate, CourierQuoteResponse,
-  EarningsHistoryEntry, JobResponse, OfferResponse,
-  RecipientTrackingResponse, RiderDocumentResponse, RiderProfileResponse,
-  RiderVehicleResponse, SenderTrackingResponse, YenkoPaApi,
+  AdminBoard, AdminRiderResponse, AuditEntry, ClaimResponse,
+  CodCollectionResponse, ContactReveal, CourierOrderResponse,
+  CourierQuoteCreate, CourierQuoteResponse, EarningsHistoryEntry,
+  JobResponse, LockedCodeItem, OfferResponse, RecipientTrackingResponse,
+  RiderDocumentResponse, RiderProfileResponse, RiderVehicleResponse,
+  SenderTrackingResponse, WithoutPinItem, YenkoPaApi,
 } from "./types";
 
 export const MOCK_OTP = "123456";
@@ -181,6 +183,146 @@ export function createMockApi(): YenkoPaApi {
     sampleOrder({ status: "EN_ROUTE", payment_method: "COD_MOMO", cod_fee_pesewas: 0, total_collectable_pesewas: 15000 }),
     sampleOrder({ status: "DELIVERED", payment_method: "MOMO_PREPAID", payment_state: "PAID", cod_amount_pesewas: 0, cod_fee_pesewas: 0, total_collectable_pesewas: 0 }),
   );
+
+  /* ---- F4 SAMPLE admin state (rich, labelled; resets on reload) ---- */
+  const ago = (min: number) => new Date(Date.now() - min * 60e3).toISOString();
+  const adminRiders: AdminRiderResponse[] = [
+    { ...profile, id: "rider-kwame", first_name: "Kwame", last_name: "Mensah",
+      status: "APPROVED", reviewed_by: "sample-admin", suspension_effects: null },
+    { ...profile, id: "rider-efua", first_name: "Efua", last_name: "Owusu",
+      status: "PENDING", reviewed_by: null, suspension_effects: null,
+      created_at: ago(180) },
+    { ...profile, id: "rider-yaw", first_name: "Yaw", last_name: "Boateng",
+      status: "APPROVED", reviewed_by: "sample-admin", suspension_effects: null },
+    { ...profile, id: "rider-akos", first_name: "Akosua", last_name: "Frimpong",
+      status: "SUSPENDED", reviewed_by: "sample-admin",
+      rejection_reason: "SAMPLE: repeated late pickups", suspension_effects: null },
+  ];
+  const board: AdminBoard = {
+    generatedAt: new Date().toISOString(),
+    riders: [
+      { riderId: "rider-kwame", name: "Kwame Mensah", status: "APPROVED",
+        isOnline: true, latitude: 5.56, longitude: -0.17,
+        lastLocationAt: ago(0.2), activeTaskReference: "YKP-8F3K2",
+        codOutstandingPesewas: 32000, codCapPesewas: 100000,
+        documents: [{ type: "GOVERNMENT_ID", status: "APPROVED", expiresOn: null },
+          { type: "DRIVERS_LICENCE", status: "APPROVED", expiresOn: "2027-03-01" },
+          { type: "VEHICLE_INSURANCE", status: "PENDING", expiresOn: "2026-12-31" }] },
+      { riderId: "rider-yaw", name: "Yaw Boateng", status: "APPROVED",
+        isOnline: true, latitude: 5.585, longitude: -0.19,
+        lastLocationAt: ago(3), activeTaskReference: null,
+        codOutstandingPesewas: 96500, codCapPesewas: 100000,
+        documents: [{ type: "GOVERNMENT_ID", status: "APPROVED", expiresOn: null },
+          { type: "DRIVERS_LICENCE", status: "PENDING", expiresOn: null }] },
+      { riderId: "rider-efua", name: "Efua Owusu", status: "PENDING",
+        isOnline: false, latitude: null, longitude: null, lastLocationAt: null,
+        activeTaskReference: null, codOutstandingPesewas: 0,
+        codCapPesewas: 100000,
+        documents: [{ type: "GOVERNMENT_ID", status: "PENDING", expiresOn: null }] },
+    ],
+    tasks: [
+      { taskId: "task-1", orderId: "order-1", reference: "YKP-8F3K2",
+        status: "EN_ROUTE", riderId: "rider-kwame", riderName: "Kwame Mensah",
+        pickupArea: "Osu", dropoffArea: "Labadi",
+        pickup: { latitude: 5.556, longitude: -0.182 },
+        dropoff: { latitude: 5.564, longitude: -0.143 },
+        paymentMethod: "COD_CASH", codAmountPesewas: 15000,
+        deliveryFeePesewas: 1920, declaredValuePesewas: 15000,
+        protectionSelected: false, createdAt: ago(24), updatedAt: ago(4),
+        timeline: [{ status: "SEARCHING", at: ago(24) },
+          { status: "ASSIGNED", at: ago(21), note: "Kwame accepted ring 2km" },
+          { status: "PICKED_UP", at: ago(12) }, { status: "EN_ROUTE", at: ago(11) }] },
+      { taskId: "task-2", orderId: "order-2", reference: "YKP-9Q7M1",
+        status: "SEARCHING", riderId: null, riderName: null,
+        pickupArea: "Cantonments", dropoffArea: "Airport Residential",
+        pickup: { latitude: 5.583, longitude: -0.178 },
+        dropoff: { latitude: 5.6, longitude: -0.17 },
+        paymentMethod: "COD_MOMO", codAmountPesewas: 42000,
+        deliveryFeePesewas: 1600, declaredValuePesewas: 42000,
+        protectionSelected: true, createdAt: ago(9), updatedAt: ago(9),
+        timeline: [{ status: "SEARCHING", at: ago(9),
+          note: "2 offers expired, ring widened to 4km" }] },
+      { taskId: "task-3", orderId: "order-3", reference: "YKP-4D2P8",
+        status: "ARRIVING_DROPOFF", riderId: "rider-yaw",
+        riderName: "Yaw Boateng", pickupArea: "Labadi",
+        dropoffArea: "Osu", pickup: { latitude: 5.564, longitude: -0.143 },
+        dropoff: { latitude: 5.556, longitude: -0.182 },
+        paymentMethod: "MOMO_PREPAID", codAmountPesewas: 0,
+        deliveryFeePesewas: 1920, declaredValuePesewas: 8000,
+        protectionSelected: false, createdAt: ago(70), updatedAt: ago(52),
+        timeline: [{ status: "SEARCHING", at: ago(70) },
+          { status: "ASSIGNED", at: ago(66) }, { status: "PICKED_UP", at: ago(55) },
+          { status: "ARRIVING_DROPOFF", at: ago(52),
+            note: "Recipient not answering (SAMPLE)" }] },
+    ],
+    offers: [
+      { offerId: "offer-1", taskId: "task-2", reference: "YKP-9Q7M1",
+        riderName: "Yaw Boateng", status: "OFFERED", ringM: 4000,
+        offeredAt: ago(0.2), expiresAt: new Date(Date.now() + 13e3).toISOString(),
+        distanceToPickupM: 2100 },
+      { offerId: "offer-0", taskId: "task-2", reference: "YKP-9Q7M1",
+        riderName: "Kwame Mensah", status: "EXPIRED", ringM: 2000,
+        offeredAt: ago(2), expiresAt: ago(1.6), distanceToPickupM: 900 },
+    ],
+  };
+  let locked: LockedCodeItem[] = [{ order_id: "order-3",
+    reference: "YKP-4D2P8", status: "ARRIVING_DROPOFF",
+    pickup_code_locked_at: null, delivery_pin_locked_at: ago(6),
+    pickup_code_attempts: 1, delivery_pin_attempts: 5 }];
+  let withoutPin: WithoutPinItem[] = [{ task_id: "task-9",
+    order_id: "order-9", reference: "YKP-2X5N7", status: "DELIVERED",
+    assigned_rider_id: "rider-kwame",
+    proof_photo_key: "sample/proof/door.jpg",
+    reason: "Recipient phone dead; left with security (SAMPLE)",
+    delivered_at: ago(95), disposition: null, disposition_note: null,
+    dispositioned_at: null }];
+  const reveals: ContactReveal[] = [{ id: uuid(), task_id: "task-1",
+    order_id: "order-1", viewer_user_id: "rider-kwame-user",
+    viewer_role: "RIDER", revealed_fields: "sender_phone,recipient_phone",
+    created_at: ago(21) }];
+  const claims: ClaimResponse[] = [{
+    id: "claim-1", order_id: "order-8", task_id: "task-8",
+    claimant_user_id: "sample-customer", claim_type: "DAMAGE",
+    status: "SUBMITTED", description: "SAMPLE: cracked screen on delivery",
+    claimed_amount_pesewas: 38000, declared_value_pesewas: 40000,
+    protection_selected: false, protection_fee_pesewas: 0,
+    cover_cap_pesewas: 25000, delivery_fee_pesewas: 2200,
+    evidence_photo_keys: ["sample/evidence/crack.jpg"],
+    proof_of_value_key: "sample/evidence/receipt.jpg",
+    window_anchor_at: ago(60 * 30),
+    claim_deadline_at: new Date(Date.now() + 2 * 86400e3).toISOString(),
+    submitted_at: ago(60 * 5), approved_goods_pesewas: null,
+    approved_fee_refund_pesewas: null, approved_total_pesewas: null,
+    reserve_draw_pesewas: 0, platform_shortfall_pesewas: 0,
+    approved_at: null, rejection_reason: null, rejected_at: null,
+    payout_method: null, payout_reference: null, paid_at: null,
+    created_at: ago(60 * 5), updated_at: ago(60 * 5) }];
+  const collections: CodCollectionResponse[] = [
+    { id: uuid(), order_id: "order-7", task_id: "task-7",
+      rider_id: "rider-yaw", method: "CASH", status: "COLLECTED",
+      expected_goods_pesewas: 46500, expected_fee_pesewas: 1920,
+      expected_cod_fee_pesewas: 200, expected_total_pesewas: 48620,
+      collected_total_pesewas: 48620, collected_goods_pesewas: 46500,
+      remitted_pesewas: 0, outstanding_pesewas: 46500, reference: null,
+      collected_at: ago(60 * 26), remit_due_at: ago(60 * 4) },
+    { id: uuid(), order_id: "order-6", task_id: "task-6",
+      rider_id: "rider-kwame", method: "CASH", status: "PARTIALLY_REMITTED",
+      expected_goods_pesewas: 32000, expected_fee_pesewas: 1600,
+      expected_cod_fee_pesewas: 200, expected_total_pesewas: 33800,
+      collected_total_pesewas: 33800, collected_goods_pesewas: 32000,
+      remitted_pesewas: 0, outstanding_pesewas: 32000, reference: null,
+      collected_at: ago(180), remit_due_at: new Date(Date.now() + 5 * 3600e3).toISOString() },
+  ];
+  const audit: AuditEntry[] = [
+    { id: uuid(), at: ago(21), actor: "rider Kwame (SAMPLE)",
+      action: "CONTACT_REVEAL", target: "YKP-8F3K2",
+      detail: "sender_phone, recipient_phone revealed after assignment (D7)" },
+    { id: uuid(), at: ago(60 * 3), actor: "admin (SAMPLE)",
+      action: "RIDER_APPROVE", target: "Yaw Boateng", detail: "Approved" },
+  ];
+  const auditPush = (action: string, target: string, detail: string) =>
+    audit.unshift({ id: uuid(), at: new Date().toISOString(),
+      actor: "admin (SAMPLE)", action, target, detail });
 
   return {
     mode: "mock",
@@ -437,5 +579,156 @@ export function createMockApi(): YenkoPaApi {
       await delay(80);
       return `sample/proof/${Date.now()}-${fileName.replace(/[^a-z0-9.]+/gi, "-")}`;
     },
+
+    /* F4 SAMPLE admin */
+    async getBoard() { await delay(150);
+      return { ...board, generatedAt: new Date().toISOString(),
+        riders: board.riders.map((r) => ({ ...r })),
+        tasks: board.tasks.map((t) => ({ ...t })),
+        offers: board.offers.map((o) => ({ ...o })) }; },
+    async listAdminRiders(status) { await delay(100);
+      return adminRiders.filter((r) => !status || r.status === status)
+        .map((r) => ({ ...r })); },
+    async reviewRider(id, action, reason) { await delay(120);
+      const r = adminRiders.find((x) => x.id === id);
+      if (!r) throw new ApiError(404, "Rider not found");
+      if (action === "reject" && !reason?.trim())
+        throw new ApiError(422, "Rejection reason is required");
+      if (action === "suspend" && (reason?.trim().length ?? 0) < 3)
+        throw new ApiError(422, "Suspension reason required (min 3 chars)", "OPS_ERROR");
+      r.status = action === "approve" ? "APPROVED"
+        : action === "reject" ? "REJECTED" : "SUSPENDED";
+      r.rejection_reason = action === "approve" ? null : reason;
+      r.reviewed_by = "sample-admin"; r.reviewed_at = new Date().toISOString();
+      if (action === "suspend") r.suspension_effects = {
+        cancelled_offer_task_id: null, cascaded_offer_rider_id: null,
+        released_task_id: null, handover_required_task_id: null,
+        set_offline: true };
+      const br = board.riders.find((x) => x.riderId === id);
+      if (br) { br.status = r.status; if (action === "suspend") br.isOnline = false; }
+      auditPush(`RIDER_${action.toUpperCase()}`,
+        `${r.first_name} ${r.last_name}`, reason ?? "—");
+      return { ...r }; },
+    async listLockedCodes() { await delay(80); return locked.map((x) => ({ ...x })); },
+    async unlockCode(orderId, codeType, reason) { await delay(100);
+      const item = locked.find((x) => x.order_id === orderId);
+      if (!item) throw new ApiError(409, "Code is not locked", "CODE_NOT_LOCKED");
+      locked = locked.filter((x) => x.order_id !== orderId);
+      auditPush("UNLOCK_CODE", item.reference, `${codeType}: ${reason}`);
+      return { unlocked: true, reference: item.reference }; },
+    async forceTransition(taskId, toStatus, reason, riderId) {
+      await delay(120);
+      const t = board.tasks.find((x) => x.taskId === taskId);
+      if (!t) throw new ApiError(404, "Delivery task not found", "NOT_FOUND");
+      if (toStatus === "ASSIGNED" && !riderId)
+        throw new ApiError(422, "rider_id required for force-assign");
+      t.status = toStatus; t.updatedAt = new Date().toISOString();
+      if (riderId) { t.riderId = riderId;
+        t.riderName = board.riders.find((r) => r.riderId === riderId)?.name ?? riderId; }
+      if (toStatus === "SEARCHING") { t.riderId = null; t.riderName = null; }
+      t.timeline.push({ status: toStatus, at: t.updatedAt,
+        note: `Admin force: ${reason}` });
+      auditPush("FORCE_TRANSITION", t.reference, `→ ${toStatus}: ${reason}`);
+      return { task_id: t.taskId, order_id: t.orderId, reference: t.reference,
+        status: t.status, assigned_rider_id: t.riderId, proof_type: null,
+        version: 2, delivered_at: null, returned_at: null }; },
+    async reassign(taskId, riderId, reason, custodyNote) {
+      await delay(120);
+      const t = board.tasks.find((x) => x.taskId === taskId);
+      if (!t) throw new ApiError(404, "Delivery task not found", "NOT_FOUND");
+      if (t.riderId === riderId)
+        throw new ApiError(422, "Task is already assigned to this rider", "OPS_ERROR");
+      t.riderId = riderId;
+      t.riderName = board.riders.find((r) => r.riderId === riderId)?.name ?? riderId;
+      t.updatedAt = new Date().toISOString();
+      t.timeline.push({ status: t.status, at: t.updatedAt,
+        note: `Reassigned to ${t.riderName}: ${reason}${custodyNote ? ` · custody: ${custodyNote}` : ""}` });
+      auditPush("REASSIGN", t.reference, `→ ${t.riderName}: ${reason}`);
+      return { task_id: t.taskId, order_id: t.orderId, reference: t.reference,
+        status: t.status, assigned_rider_id: t.riderId, proof_type: null,
+        version: 3, delivered_at: null, returned_at: null }; },
+    async listWithoutPin(include) { await delay(80);
+      return withoutPin.filter((x) => include || !x.disposition)
+        .map((x) => ({ ...x })); },
+    async dispositionWithoutPin(taskId, disposition, note) {
+      await delay(100);
+      const item = withoutPin.find((x) => x.task_id === taskId);
+      if (!item) throw new ApiError(404, "Without-PIN item not found");
+      if (item.disposition) throw new ApiError(409, "Already dispositioned");
+      item.disposition = disposition; item.disposition_note = note;
+      item.dispositioned_at = new Date().toISOString();
+      auditPush("WITHOUT_PIN_DISPOSITION", item.reference ?? taskId,
+        `${disposition}: ${note}`);
+      return { ...item }; },
+    async listContactReveals() { await delay(80);
+      return reveals.map((x) => ({ ...x })); },
+    async listClaims(status) { await delay(100);
+      return claims.filter((c) => !status || c.status === status)
+        .map((c) => ({ ...c })); },
+    async claimAction(id, action, body) { await delay(120);
+      const c = claims.find((x) => x.id === id);
+      if (!c) throw new ApiError(404, "Claim not found");
+      if (action === "start-review" && c.status === "SUBMITTED")
+        c.status = "UNDER_REVIEW";
+      if (action === "approve" && ["SUBMITTED", "UNDER_REVIEW"].includes(c.status)) {
+        const goods = (body.approved_goods_pesewas as number | null)
+          ?? Math.min(c.claimed_amount_pesewas, c.cover_cap_pesewas);
+        const fee = (body.approved_fee_refund_pesewas as number | null)
+          ?? c.delivery_fee_pesewas;
+        c.approved_goods_pesewas = goods; c.approved_fee_refund_pesewas = fee;
+        c.approved_total_pesewas = goods + fee;
+        c.reserve_draw_pesewas = Math.min(goods + fee, 18000);
+        c.platform_shortfall_pesewas = goods + fee - c.reserve_draw_pesewas;
+        c.status = "APPROVED"; c.approved_at = new Date().toISOString();
+      }
+      if (action === "reject") { c.status = "REJECTED";
+        c.rejection_reason = String(body.reason ?? "");
+        c.rejected_at = new Date().toISOString(); }
+      if (action === "pay" && c.status === "APPROVED") {
+        c.status = "PAID"; c.paid_at = new Date().toISOString();
+        c.payout_method = String(body.payout_method ?? "MOMO");
+        c.payout_reference = String(body.payout_reference ?? ""); }
+      c.updated_at = new Date().toISOString();
+      auditPush(`CLAIM_${action.toUpperCase()}`, c.id,
+        `status ${c.status}`);
+      return { ...c }; },
+    async getReconciliation() { await delay(120);
+      const overdue = collections.filter((c) => c.outstanding_pesewas > 0
+        && c.remit_due_at && Date.parse(c.remit_due_at) < Date.now());
+      return { ledger_total_debit_pesewas: 1254000,
+        ledger_total_credit_pesewas: 1254000, ledger_balanced: true,
+        account_balances: { escrow: -84200, rider_earnings_payable: -38600,
+          sender_cod_payable: -51200, claims_reserve: -18000 },
+        provider_clearing_pesewas: 23100, escrow_held_pesewas: 84200,
+        sender_cod_payable_pesewas: 51200,
+        rider_earnings_owed_pesewas: 38600,
+        rider_cash_outstanding_pesewas: collections.reduce(
+          (s, c) => s + c.outstanding_pesewas, 0),
+        customer_receivables_pesewas: 0, claims_reserve_pesewas: 18000,
+        open_cod_collections: collections.map((c) => ({ ...c })),
+        overdue_cod_collections: overdue.map((c) => ({ ...c })),
+        payment_intents_by_status: { CAPTURED: 41, PENDING: 2, FAILED: 1 } }; },
+    async listCodCollections() { await delay(80);
+      return collections.map((c) => ({ ...c })); },
+    async createPayoutBatch(riderIds) { await delay(200);
+      const items = (riderIds?.length ? riderIds : ["rider-kwame", "rider-yaw"])
+        .map((rider_id) => ({ rider_id, gross_pesewas: 19300,
+          cash_offset_pesewas: 0, net_pesewas: 19300, status: "PAID" }));
+      auditPush("PAYOUT_BATCH", "SAMPLE batch",
+        `${items.length} riders (fake provider in backend)`);
+      return { id: uuid(), status: "PAID", provider: "FAKE",
+        provider_reference: `SAMPLE-${Date.now()}`,
+        total_gross_pesewas: 19300 * items.length,
+        total_cash_offset_pesewas: 0,
+        total_net_pesewas: 19300 * items.length, items,
+        paid_at: new Date().toISOString(),
+        created_at: new Date().toISOString() }; },
+    async createRefund(orderId, amountPesewas, reason) { await delay(150);
+      auditPush("REFUND", orderId, `${amountPesewas} pesewas: ${reason}`);
+      return { id: uuid(), order_id: orderId,
+        amount_pesewas: amountPesewas, reason, status: "PROCESSED",
+        provider_reference: `SAMPLE-${Date.now()}`,
+        created_at: new Date().toISOString() }; },
+    async listAudit() { await delay(80); return audit.map((x) => ({ ...x })); },
   };
 }
