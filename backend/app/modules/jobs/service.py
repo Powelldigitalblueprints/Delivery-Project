@@ -50,6 +50,7 @@ from app.modules.money.service import (
     charge_cancel_fee,
     charge_fee,
     charge_wait_and_return_fees,
+    cod_collection_settled,
     record_cod_collection,
     settle_delivery_fee,
     void_open_intents,
@@ -470,6 +471,14 @@ def complete_delivery(
         "COD_MOMO",
     ):
         # Design §2: COD collected amount recorded first if COD.
+        if ctx.order.payment_method == "COD_MOMO" and not \
+                cod_collection_settled(db, ctx.order.id):
+            error = JobError(
+                "COD-MoMo payment is not confirmed yet; keep the parcel "
+                "until Bachs confirms payment")
+            error.code = "COD_PAYMENT_PENDING"
+            error.status_code = 409
+            raise error
         recorded = db.scalar(
             select(CodCollection.id).where(
                 CodCollection.order_id == ctx.order.id

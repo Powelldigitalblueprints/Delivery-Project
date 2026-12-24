@@ -770,5 +770,52 @@ export function createMockApi(): YenkoPaApi {
         provider_reference: `SAMPLE-${Date.now()}`,
         created_at: new Date().toISOString() }; },
     async listAudit() { await delay(80); return audit.map((x) => ({ ...x })); },
+    /* F5 Bachs SAMPLE — no network, no real checkout, no money. */
+    async getPaymentConfig() { await delay(40);
+      return { provider: "bachs", bachs_enabled: true,
+        momo_available: true, cod_cash_available: true, bachs_fee_bps: 350 }; },
+    async createPrepaidIntent(orderId) { await delay(120);
+      return { id: uuid(), order_id: orderId,
+        purpose: "PREPAID_DELIVERY_FEE", amount_pesewas: 1600,
+        currency: "GHS", provider: "bachs",
+        provider_reference: `YP-SAMPLE-${Date.now()}`,
+        status: "REQUIRES_PAYMENT",
+        instructions: "SAMPLE checkout — no real payment in mock mode.",
+        checkout_url: "https://checkout.invalid/sample",
+        checkout_id: "chk_sample", estimated_fee_pesewas: 56,
+        actual_fee_pesewas: null, expires_at: null, captured_at: null,
+        created_at: new Date().toISOString() }; },
+    async codMomoCheckout(taskId) { await delay(120);
+      const amount = 51600, fee = Math.floor(amount * 0.035 + 0.5);
+      const collection = collections[0] ?? {
+        id: uuid(), order_id: "sample-order", task_id: taskId,
+        rider_id: "rider-kwame", method: "MOMO", status: "PENDING_PROVIDER",
+        expected_goods_pesewas: 50000, expected_fee_pesewas: 1600,
+        expected_cod_fee_pesewas: 0, expected_total_pesewas: amount,
+        collected_total_pesewas: amount, collected_goods_pesewas: 0,
+        remitted_pesewas: 0, outstanding_pesewas: 0,
+        reference: "YP-SAMPLE-COD", collected_at: new Date().toISOString(),
+        remit_due_at: null };
+      return { collection: { ...collection },
+        intent: null, checkout_url: "https://checkout.invalid/sample-cod",
+        amount_pesewas: amount, goods_pesewas: 50000,
+        estimated_bachs_fee_pesewas: fee,
+        sender_payable_after_fee_pesewas: 50000 - fee, settled: false }; },
+    async listPaymentIntents() { await delay(60); return []; },
+    async listWebhookEvents() { await delay(60); return []; },
+    async reconcilePayments() { await delay(80);
+      return { checked: 0, captured: 0, closed: 0, pending_seen: 0,
+        stopped: null }; },
+    async reverifyPayment() { await delay(80);
+      return { status: "REQUIRES_PAYMENT", captured: false }; },
+    async markPaymentPaid(intentId) { await delay(80);
+      return { id: intentId, order_id: "sample-order",
+        purpose: "PREPAID_DELIVERY_FEE", amount_pesewas: 1600,
+        currency: "GHS", provider: "bachs",
+        provider_reference: "YP-SAMPLE", status: "CAPTURED",
+        instructions: null, checkout_url: null, checkout_id: null,
+        estimated_fee_pesewas: 56, actual_fee_pesewas: 56,
+        expires_at: null, captured_at: new Date().toISOString(),
+        created_at: new Date().toISOString() }; },
   };
 }

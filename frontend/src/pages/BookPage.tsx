@@ -1,6 +1,6 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { api, type CourierOrderResponse, type CourierQuoteCreate, type CourierQuoteResponse } from "../api";
+import { api, API_MODE, type CourierOrderResponse, type CourierQuoteCreate, type CourierQuoteResponse, type PaymentConfigResponse } from "../api";
 import { checkZone, PILOT_ZONE_NAME, PRESET_PLACES } from "../lib/geofence";
 import { ghs, pesewasFromGhs, quoteBreakdown, type PaymentMethod } from "../lib/pricing";
 import { normalizeGhanaPhone, validateBooking, type BookingDraft } from "../lib/validation";
@@ -32,6 +32,10 @@ export default function BookPage() {
   const [busy, setBusy] = useState(false);
   const [activePin, setActivePin] = useState<PinId>("pickup");
   const [fatal, setFatal] = useState("");
+  const [payConfig, setPayConfig] = useState<PaymentConfigResponse | null>(null);
+  const [checkoutNote, setCheckoutNote] = useState("");
+  useEffect(() => { api.getPaymentConfig().then(setPayConfig).catch(() => null); }, []);
+  const momoAvailable = payConfig?.momo_available ?? true;
   const set = <K extends keyof BookingDraft>(k: K, v: BookingDraft[K]) => {
     setD((p) => ({ ...p, [k]: v })); setQuote(null);
   };
@@ -84,6 +88,14 @@ export default function BookPage() {
     setBusy(true); setFatal("");
     try {
       const o = await api.confirmOrder(quote.id, crypto.randomUUID());
+      if (d.paymentMethod === "MOMO_PREPAID") {
+        const intent = await api.createPrepaidIntent(o.id);
+        if (API_MODE === "live" && intent.checkout_url) {
+          window.location.assign(intent.checkout_url);
+          return;
+        }
+        setCheckoutNote("SAMPLE Bachs checkout — in live mode you would now pay by Ghana MoMo on the secure Bachs page. No rider is searched until payment confirms.");
+      }
       setOrder(o); setStep(4);
     } catch (e) { setFatal(e instanceof Error ? e.message : "Could not confirm."); }
     finally { setBusy(false); }
@@ -117,7 +129,7 @@ export default function BookPage() {
   if (order) return (
     <main className="wrap">
       <div className="ok"><h2>Booked — {order.reference}</h2>
-        <p>We are finding your rider. The recipient gets an SMS with the tracking link and PIN.</p></div>
+        <p>{checkoutNote || "We are finding your rider. The recipient gets an SMS with the tracking link and PIN."}</p></div>
       <section className="card"><h3>Delivery PIN — shown once</h3>
         <div className="pin" aria-label="Delivery PIN">{order.delivery_pin ?? "••••"}</div>
         <p className="hint">The recipient gives this 4-digit PIN to the rider at the door.
@@ -206,13 +218,14 @@ export default function BookPage() {
 
       {step === 3 && <section className="card"><h2>Quote & payment</h2>
         {([["COD_CASH", "Pay at the door — cash", "Recipient pays goods + delivery in cash. GH₵2 cash-handling fee. Goods up to GH₵500."],
-           ["COD_MOMO", "Pay at the door — MoMo", "Recipient pays by MoMo at the door. Goods up to GH₵2,000. Sender bears the 1.95% collection fee."],
-           ["MOMO_PREPAID", "Prepay delivery by MoMo", "Sender prepays the delivery fee. No goods amount collected."]] as Array<[PaymentMethod, string, string]>)
+           ["COD_MOMO", "Pay at the door — MoMo", "Recipient pays exact amount by MoMo at the door (QR/link). Goods up to GH₵2,000. Sender bears the Bachs 3.5% fee, deducted from sender payout."],
+           ["MOMO_PREPAID", "Prepay delivery by MoMo", "Sender prepays the delivery fee by Ghana MoMo on secure Bachs checkout. Rider search starts only after payment confirms."]] as Array<[PaymentMethod, string, string]>)
           .map(([m, title, sub]) => (
             <label key={m} className={`radio-card ${d.paymentMethod === m ? "sel" : ""}`}>
-              <input type="radio" name="pay" checked={d.paymentMethod === m}
+              <input type="radio" name="pay" disabled={m !== "COD_CASH" && !momoAvailable} checked={d.paymentMethod === m}
                 onChange={() => { set("paymentMethod", m); if (m === "MOMO_PREPAID") set("deliveryFeePayer", "SENDER"); }} />{" "}
               {title}<div className="hint">{sub}</div></label>))}
+        {!momoAvailable && <div className="warn">MoMo payments are temporarily unavailable — pay at the door in cash. Your courier still runs.</div>}
         {d.paymentMethod !== "MOMO_PREPAID" && <>
           <label>Goods amount recipient pays (GH₵)</label>
           <input inputMode="decimal" value={codGhs} placeholder="e.g. 150"
@@ -227,7 +240,7 @@ export default function BookPage() {
           <tr><td>ETA</td><td>{estimate.etaMinMinutes}–{estimate.etaMaxMinutes} min</td></tr>
           {estimate.codFeePesewas > 0 && <tr><td>Cash COD fee</td><td>{ghs(estimate.codFeePesewas)}</td></tr>}
           {estimate.codMomoSenderFeePesewas > 0 &&
-            <tr><td>COD MoMo fee 1.95% (sender bears)</td><td>{ghs(estimate.codMomoSenderFeePesewas)}</td></tr>}
+            <tr><td>COD MoMo fee 3.5% (sender bears)</td><td>{ghs(estimate.codMomoSenderFeePesewas)}</td></tr>}
           {estimate.protectionFeePesewas > 0 &&
             <tr><td>Protection (cover to {ghs(estimate.coverCapPesewas)})</td><td>{ghs(estimate.protectionFeePesewas)}</td></tr>}
           <tr className="total"><td>Collect at the door</td><td>{ghs(estimate.totalCollectablePesewas)}</td></tr>

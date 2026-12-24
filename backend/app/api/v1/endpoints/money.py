@@ -1,7 +1,8 @@
 """Money endpoints (design §5/§6, slice 7).
 
 Customer: create a prepaid payment intent, read own order money.
-Provider: signed webhook (no user auth; signature is the auth).
+Provider: signed webhook (no user auth
+signature is the auth).
 Rider: record COD collection, earnings, COD remittance.
 Admin: reconciliation, payout batches, refunds — each behind its own
 permission (slice-1 pattern, no implicit admin shortcut).
@@ -15,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.database import get_db
+from app.modules.admin.audit import record_admin_audit
 from app.modules.courier.models import CourierOrder, CourierQuote
 from app.modules.deliveries.models import DeliveryTask
 from app.modules.identity.dependencies import (
@@ -39,36 +41,48 @@ from app.modules.money.models import (
     PayoutItem,
     Refund,
 )
-from app.modules.money.providers import ProviderError
+from app.modules.money.providers import ProviderError, WebhookVerificationError
 from app.modules.money.schemas import (
     CodCollectionCreate,
     CodCollectionResponse,
+    CodMomoCheckoutResponse,
     FeeChargeResponse,
+    MarkPaidCreate,
     OrderMoneyResponse,
+    PaymentConfigResponse,
     PaymentIntentCreate,
     PaymentIntentResponse,
     PayoutBatchCreate,
     PayoutBatchResponse,
     PayoutItemResponse,
+    ReconcileResponse,
     ReconciliationResponse,
     RefundCreate,
     RefundResponse,
     RemittanceCreate,
     RemittanceResponse,
     RiderEarningsResponse,
+    WebhookEventResponse,
     WebhookResponse,
 )
 from app.modules.money.service import (
     MoneyError,
+    cod_momo_checkout,
     create_payment_intent,
     create_payout_batch,
     handle_webhook,
+    list_payment_intents,
+    list_webhook_events,
+    mark_payment_paid,
     order_money_summary,
+    payment_availability,
     prepaid_intent_for_order,
+    reconcile_pending_payments,
     reconciliation,
     record_cod_collection,
     record_remittance,
     refund_order,
+    reverify_payment_intent,
     rider_cash_outstanding,
     rider_earnings_summary,
 )
@@ -122,6 +136,10 @@ def _intent_response(intent: PaymentIntent) -> PaymentIntentResponse:
         provider_reference=intent.provider_reference,
         status=intent.status,
         instructions=metadata.get("instructions"),
+        checkout_url=metadata.get("checkout_url"),
+        checkout_id=metadata.get("checkout_id"),
+        estimated_fee_pesewas=int(metadata.get("estimated_fee_pesewas", 0)),
+        actual_fee_pesewas=metadata.get("actual_fee_pesewas"),
         expires_at=intent.expires_at,
         captured_at=intent.captured_at,
         created_at=intent.created_at,
@@ -291,14 +309,17 @@ async def payment_webhook(
             body=body,
             config=_config(),
         )
+    except WebhookVerificationError as error:
+        db.commit()  # keep the signature-failure audit row
+        raise _raise(error) from error
     except (MoneyError, ProviderError) as error:
         db.rollback()
         raise _raise(error) from error
     db.commit()
-    if result.status == "REJECTED":
+    if result.http_status != 200:
         raise HTTPException(
-            status_code=422,
-            detail={"code": "WEBHOOK_REJECTED", "detail": result.detail},
+            status_code=result.http_status,
+            detail={"code": "WEBHOOK_RETRY", "detail": result.detail},
         )
     return WebhookResponse(
         status=result.status, replayed=result.replayed, detail=result.detail
@@ -548,3 +569,139 @@ def post_refund(
     db.commit()
     db.refresh(refund)
     return _refund_response(refund)
+
+
+@router.get("/payments/config", response_model=PaymentConfigResponse)
+def get_payment_config() -> PaymentConfigResponse:
+    return PaymentConfigResponse(**payment_availability(_config()))
+
+
+@router.post(
+    "/deliveries/{task_id}/cod-momo-checkout",
+    response_model=CodMomoCheckoutResponse,
+)
+def post_cod_momo_checkout(
+    task_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> CodMomoCheckoutResponse:
+    rider = _owned_rider(db, current_user.id)
+    task = db.get(DeliveryTask, task_id)
+    if task is None or task.assigned_rider_id != rider.id or task.source_id is None:
+        raise HTTPException(status_code=404, detail={
+            "code": "JOB_NOT_FOUND", "detail": "Delivery job not found"})
+    order = db.get(CourierOrder, task.source_id)
+    quote = db.get(CourierQuote, order.quote_id)
+    if order.payment_method != "COD_MOMO":
+        raise HTTPException(status_code=422, detail={
+            "code": "NOT_COD_MOMO", "detail": "Order is not COD-MoMo"})
+    config = _config()
+    try:
+        collection, intent = cod_momo_checkout(
+            db, order=order, quote=quote, task=task, rider=rider, config=config)
+    except (MoneyError, ProviderError) as error:
+        db.rollback()
+        raise _raise(error) from error
+    db.commit()
+    db.refresh(collection)
+    if intent is not None:
+        db.refresh(intent)
+    fee = config.provider_fee_for(collection.expected_total_pesewas)
+    return CodMomoCheckoutResponse(
+        collection=_collection_response(collection),
+        intent=_intent_response(intent) if intent else None,
+        checkout_url=(intent.intent_metadata or {}).get("checkout_url")
+        if intent else None,
+        amount_pesewas=collection.expected_total_pesewas,
+        goods_pesewas=collection.expected_goods_pesewas,
+        estimated_bachs_fee_pesewas=fee,
+        sender_payable_after_fee_pesewas=max(
+            0, collection.expected_goods_pesewas - fee),
+        settled=collection.status == "SETTLED_DIRECT",
+    )
+
+
+@router.get("/admin/money/payment-intents",
+            response_model=list[PaymentIntentResponse])
+def get_admin_payment_intents(
+    _admin: User = Depends(require_permission(PERMISSION_MONEY_RECONCILE)),
+    db: Session = Depends(get_db),
+) -> list[PaymentIntentResponse]:
+    return [_intent_response(i) for i in list_payment_intents(db)]
+
+
+@router.get("/admin/money/webhook-events",
+            response_model=list[WebhookEventResponse])
+def get_admin_webhook_events(
+    _admin: User = Depends(require_permission(PERMISSION_MONEY_RECONCILE)),
+    db: Session = Depends(get_db),
+) -> list[WebhookEventResponse]:
+    return [WebhookEventResponse(
+        id=e.id, provider=e.provider, provider_event_id=e.provider_event_id,
+        event_type=e.event_type, payment_intent_id=e.payment_intent_id,
+        status=e.status, created_at=e.created_at)
+        for e in list_webhook_events(db)]
+
+
+@router.post("/admin/money/reconcile", response_model=ReconcileResponse)
+def post_admin_reconcile(
+    admin: User = Depends(require_permission(PERMISSION_MONEY_RECONCILE)),
+    db: Session = Depends(get_db),
+) -> ReconcileResponse:
+    try:
+        result = reconcile_pending_payments(db, config=_config())
+    except (MoneyError, ProviderError) as error:
+        db.rollback()
+        raise _raise(error) from error
+    record_admin_audit(db, actor_user_id=admin.id, action="money.reconcile",
+                       entity_type="payment_intents", metadata=result)
+    db.commit()
+    return ReconcileResponse(**result)
+
+
+@router.post("/admin/money/payment-intents/{intent_id}/reverify")
+def post_admin_reverify(
+    intent_id: UUID,
+    admin: User = Depends(require_permission(PERMISSION_MONEY_RECONCILE)),
+    db: Session = Depends(get_db),
+) -> dict:
+    intent = db.get(PaymentIntent, intent_id)
+    if intent is None:
+        raise HTTPException(status_code=404, detail="Payment intent not found")
+    try:
+        result = reverify_payment_intent(db, intent=intent, config=_config())
+    except (MoneyError, ProviderError) as error:
+        db.rollback()
+        raise _raise(error) from error
+    record_admin_audit(db, actor_user_id=admin.id, action="money.reverify",
+                       entity_type="payment_intent", entity_id=intent.id,
+                       metadata=result)
+    db.commit()
+    return result
+
+
+@router.post("/admin/money/payment-intents/{intent_id}/mark-paid",
+             response_model=PaymentIntentResponse)
+def post_admin_mark_paid(
+    intent_id: UUID, payload: MarkPaidCreate,
+    admin: User = Depends(require_permission(PERMISSION_MONEY_RECONCILE)),
+    db: Session = Depends(get_db),
+) -> PaymentIntentResponse:
+    intent = db.get(PaymentIntent, intent_id)
+    if intent is None:
+        raise HTTPException(status_code=404, detail="Payment intent not found")
+    try:
+        intent = mark_payment_paid(
+            db, intent=intent, evidence_reference=payload.evidence_reference,
+            config=_config())
+    except (MoneyError, ProviderError) as error:
+        db.rollback()
+        raise _raise(error) from error
+    record_admin_audit(
+        db, actor_user_id=admin.id, action="money.mark_paid",
+        entity_type="payment_intent", entity_id=intent.id,
+        reason=payload.evidence_reference,
+        metadata={"evidence_reference": payload.evidence_reference})
+    db.commit()
+    db.refresh(intent)
+    return _intent_response(intent)

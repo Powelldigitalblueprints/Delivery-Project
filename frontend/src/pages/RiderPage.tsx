@@ -6,6 +6,8 @@ import {
   type RiderVehicleResponse,
 } from "../api";
 import { ghs, pesewasFromGhs } from "../lib/pricing";
+import QRCode from "qrcode";
+import type { CodMomoCheckoutResponse } from "../api";
 import {
   JOB_STEPS, RIDER_RULES, codCapLevel, codCapPercent,
   googleMapsDirectionsUrl, isFourDigitCode, isTerminalJob, jobStepIndex,
@@ -507,6 +509,25 @@ function CompleteForm(props: {
   const [contactAttempts, setContactAttempts] = useState(1);
   const isCod = job.payment_method.startsWith("COD")
     && job.total_collectable_pesewas > 0;
+  const [codMomo, setCodMomo] = useState<CodMomoCheckoutResponse | null>(null);
+  const [qrUrl, setQrUrl] = useState("");
+  const [samplePaid, setSamplePaid] = useState(false);
+  const codSettled = samplePaid || codMomo?.settled
+    || job.cod_collection_status === "SETTLED_DIRECT";
+  useEffect(() => {
+    if (job.payment_method !== "COD_MOMO") return;
+    let live = true;
+    const load = () => api.codMomoCheckout(job.task_id)
+      .then((r) => { if (live) setCodMomo(r); }).catch(() => null);
+    load();
+    const t = setInterval(load, 5000);
+    return () => { live = false; clearInterval(t); };
+  }, [job.payment_method, job.task_id]);
+  useEffect(() => {
+    if (codMomo?.checkout_url)
+      QRCode.toDataURL(codMomo.checkout_url, { width: 220 })
+        .then(setQrUrl).catch(() => setQrUrl(""));
+  }, [codMomo?.checkout_url]);
   const waitLeft = props.waited == null ? null
     : Math.max(0, RIDER_RULES.waitFreeMinutes * 60 - props.waited);
 
@@ -518,6 +539,10 @@ function CompleteForm(props: {
     if (withoutPin) {
       const v = validateWithoutPin({ reason, proofPhotoKey: photoKey });
       if (v) { setError(v); return; }
+    }
+    if (job.payment_method === "COD_MOMO" && !codSettled) {
+      setError("COD-MoMo not confirmed yet — keep the parcel until Bachs confirms payment.");
+      return;
     }
     const collectedPesewas = isCod ? pesewasFromGhs(collected) : null;
     if (isCod && collectedPesewas !== job.total_collectable_pesewas) {
@@ -550,6 +575,19 @@ function CompleteForm(props: {
           ({ghs(job.cod_amount_pesewas)} goods + {ghs(job.delivery_fee_pesewas)} fee
           {job.cod_fee_pesewas ? ` + ${ghs(job.cod_fee_pesewas)} COD fee` : ""})
           before completing. Cash COD ≤ GH₵500/order; remit goods cash by 22:00.</p>
+        {job.payment_method === "COD_MOMO" && (
+          <div className={codSettled ? "ok" : "warn"}>
+            <strong>{codSettled ? "MoMo paid — confirmed" : "Waiting for MoMo payment"}</strong>
+            <p>Recipient scans QR or opens link and pays exactly {ghs(codMomo?.amount_pesewas ?? job.total_collectable_pesewas)}.
+              Bachs 3.5% fee {codMomo ? ghs(codMomo.estimated_bachs_fee_pesewas) : ""} is deducted from the sender payout, not added here.
+              Do not release the parcel on "I have paid" — wait for confirmed.</p>
+            {qrUrl && <img src={qrUrl} alt="COD MoMo payment QR code" width={220} height={220} />}
+            {codMomo?.checkout_url && <p><a href={codMomo.checkout_url} target="_blank" rel="noreferrer">Open payment link</a>{" "}
+              <button type="button" className="btn ghost" onClick={() =>
+                navigator.clipboard?.writeText(codMomo.checkout_url ?? "")}>Copy link</button></p>}
+            {isMock && !codSettled && <button type="button" className="btn ghost"
+              onClick={() => setSamplePaid(true)}>SAMPLE: simulate payment confirmed</button>}
+          </div>)}
         <label>Amount collected (GH₵)<input inputMode="decimal" value={collected}
           onChange={(e) => setCollected(e.target.value)} /></label>
         <label>Method<select value={method}
@@ -593,7 +631,8 @@ function CompleteForm(props: {
         <strong>PIN locked</strong> after {RIDER_RULES.codeMaxAttempts} attempts.
         Contact support/ops, or use flagged without-PIN only if genuine.</div>}
       {error && <p className="err" role="alert">{error}</p>}
-      <button className="btn block" disabled={busy || (attempts?.locked && !withoutPin)}
+      <button className="btn block" disabled={busy || (attempts?.locked && !withoutPin)
+        || (job.payment_method === "COD_MOMO" && !codSettled)}
         onClick={submit}>
         {withoutPin ? "Complete without PIN (flagged)" : "Verify PIN & complete"}</button>
 

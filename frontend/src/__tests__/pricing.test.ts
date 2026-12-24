@@ -44,11 +44,11 @@ describe("payment breakdowns", () => {
     expect(q.totalCollectablePesewas).toBe(15000 + q.deliveryFeePesewas + 200);
     expect(q.codMomoSenderFeePesewas).toBe(0);
   });
-  it("COD MoMo: sender bears 1.95%, kept out of door total", () => {
+  it("COD MoMo: sender bears 3.5%, kept out of door total", () => {
     const q = quoteBreakdown({ ...base, paymentMethod: "COD_MOMO",
       deliveryFeePayer: "RECIPIENT", codAmountPesewas: 15000 });
     expect(q.codFeePesewas).toBe(0);
-    expect(q.codMomoSenderFeePesewas).toBe(293); // 15000 x 1.95% = 292.5 -> 293
+    expect(q.codMomoSenderFeePesewas).toBe(Math.floor(q.totalCollectablePesewas * 0.035 + 0.5));
     expect(q.totalCollectablePesewas).toBe(15000 + q.deliveryFeePesewas);
   });
   it("prepaid collects nothing at the door; ETA is an honest range", () => {

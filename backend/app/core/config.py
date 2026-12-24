@@ -85,12 +85,21 @@ class Settings(BaseSettings):
     storage_bucket: str | None = None
     storage_presign_ttl_seconds: int = 900
 
-    # Money / COD (slice 7, design §5). No live payment provider is wired:
-    # the only implemented provider is the in-process fake MoMo stub, and
-    # webhook verification needs an explicitly configured secret.
+    # Money / COD. F5 Bachs is config-gated and disabled by default;
+    # Abdul enters keys/secrets in the deployment environment himself.
     payment_provider: str = "fake"
     payment_webhook_secret: str | None = None
     payment_intent_ttl_seconds: int = 900
+    bachs_enabled: bool = False
+    bachs_api_key: str | None = None
+    bachs_webhook_secret: str | None = None
+    bachs_webhook_secret_prev: str | None = None
+    bachs_base_url: str = "https://api.bachs.io"
+    bachs_fee_bps: int = 350  # Ghana MoMo 3.5%, no cap (docs 2026-12-15)
+    bachs_success_url: str | None = None
+    bachs_cancel_url: str | None = None
+    bachs_timeout_seconds: float = 15.0
+    payment_reconcile_after_seconds: int = 120
     rider_payout_minimum_pesewas: int = 0
 
     # Decision D4 settled 2026-12-23 (Abdul took the brief's recommended
@@ -114,8 +123,8 @@ class Settings(BaseSettings):
 
     # Decision D9 settled 2026-12-23 (recommended package): COD values
     # below are env-overridable config defaults. Cash COD is capped and priced;
-    # COD_MOMO (recipient pays the platform directly) is fee-free with a
-    # higher limit. Remittance deadline is Africa/Accra local time
+    # COD_MOMO recipient pays exact total; sender bears Bachs 3.5% fee
+    # deducted from sender payable (F-D4). Remittance deadline is Africa/Accra local time
     # (UTC+0, no DST). Money is pesewas.
     cod_cash_max_per_order_pesewas: int = 50000  # GH₵500/order
     cod_rider_cash_cap_pesewas: int = 100000  # GH₵1,000 outstanding
@@ -123,7 +132,7 @@ class Settings(BaseSettings):
     cod_remit_after_cap_hours: int = 4
     cod_fee_pesewas: int = 200  # GH₵2.00 flat, cash COD only
     cod_fee_rider_share_pesewas: int = 100  # GH₵1.00 rider handling bonus
-    cod_momo_max_per_order_pesewas: int = 200000  # GH₵2,000/order, no fee
+    cod_momo_max_per_order_pesewas: int = 200000  # GH₵2,000/order
     cod_probation_deliveries: int = 20
     cod_probation_days: int = 7
     cod_probation_max_per_order_pesewas: int = 20000  # GH₵200/order

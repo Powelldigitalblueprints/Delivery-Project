@@ -11,6 +11,7 @@ D4/D6/D9 settled 2026-12-23 (recommended package): values come from
 ``MoneyConfig`` as env-overridable config defaults.
 """
 
+import hashlib
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
 from uuid import UUID, uuid4
@@ -43,7 +44,13 @@ from app.modules.money.models import (
     PayoutItem,
     Refund,
 )
-from app.modules.money.providers import PaymentProvider, get_provider
+from app.modules.money.providers import (
+    PaymentProvider,
+    ProviderError,
+    WebhookEvent,
+    WebhookVerificationError,
+    get_provider,
+)
 from app.modules.riders.models import RiderProfile
 
 # Ledger account keys (see models.py for the chart of accounts).
@@ -52,6 +59,7 @@ PLATFORM_DELIVERY_REVENUE = "platform:revenue:delivery"
 PLATFORM_COD_FEE_REVENUE = "platform:revenue:cod_fee"
 PLATFORM_FEE_REVENUE = "platform:revenue:fees"
 PLATFORM_CLAIMS_RESERVE = "platform:claims_reserve"
+PLATFORM_PROVIDER_FEE_EXPENSE = "platform:expense:provider_fees"
 
 
 def order_escrow_account(order_id: UUID) -> str:
@@ -137,7 +145,28 @@ def _aware(value: datetime | None) -> datetime | None:
 
 
 def provider_for(config: MoneyConfig) -> PaymentProvider:
+    if config.payment_provider == "bachs":
+        return get_provider(
+            "bachs", config.bachs_webhook_secret,
+            api_key=config.bachs_api_key,
+            webhook_secret_prev=config.bachs_webhook_secret_prev,
+            base_url=config.bachs_base_url, enabled=config.bachs_enabled,
+            success_url=config.bachs_success_url,
+            cancel_url=config.bachs_cancel_url,
+            timeout_seconds=config.bachs_timeout_seconds,
+        )
     return get_provider(config.payment_provider, config.payment_webhook_secret)
+
+
+def payment_availability(config: MoneyConfig) -> dict:
+    bachs_live = config.payment_provider == "bachs" and config.bachs_enabled
+    return {
+        "provider": config.payment_provider,
+        "bachs_enabled": bachs_live,
+        "momo_available": config.payment_provider == "fake" or bachs_live,
+        "cod_cash_available": True,
+        "bachs_fee_bps": config.bachs_fee_bps,
+    }
 
 
 # --- Ledger ---------------------------------------------------------------
@@ -159,9 +188,11 @@ def post_ledger(
     metadata: dict | None = None,
     now: datetime | None = None,
 ) -> tuple[LedgerTransaction, bool]:
-    """Post one balanced transaction; replay returns the recorded one.
+    """Post one balanced transaction
+    replay returns the recorded one.
 
-    Zero lines are dropped; a movement with no positive lines posts
+    Zero lines are dropped
+    a movement with no positive lines posts
     nothing and returns (None-like sentinel transaction, True) via a
     zero-entry transaction only when the caller needs a row — callers
     here always pass at least one positive pair.
@@ -337,12 +368,26 @@ def create_payment_intent(
         )
         key = f"{key}:retry{attempts}"
     provider = provider or provider_for(config)
+    attempts = db.scalar(
+        select(func.count(PaymentIntent.id)).where(
+            PaymentIntent.order_id == order.id,
+            PaymentIntent.purpose == purpose,
+        )
+    ) or 0
+    purpose_code = {
+        "PREPAID_DELIVERY_FEE": "PRE", "DELIVERY_FEE": "FEE",
+        "COD_COLLECTION": "COD", "FEE": "FEE",
+    }.get(purpose, "PAY")
+    reference = f"YP-{order.reference}-{purpose_code}-{attempts + 1}"[:128]
     created = provider.create_intent(
         amount_pesewas=amount_pesewas,
         currency=order.currency,
         purpose=purpose,
         order_reference=order.reference,
         payer_phone_e164=payer_phone_e164,
+        reference=reference,
+        expires_in_minutes=max(1, config.payment_intent_ttl_seconds // 60),
+        metadata={"payment_intent_key": key},
     )
     intent = PaymentIntent(
         id=uuid4(),
@@ -355,7 +400,15 @@ def create_payment_intent(
         status=created.status,
         payer_phone_e164=payer_phone_e164,
         idempotency_key=key,
-        intent_metadata={"instructions": created.instructions},
+        intent_metadata={
+            "instructions": created.instructions,
+            "reference": reference,
+            "checkout_id": created.checkout_id,
+            "checkout_url": created.checkout_url,
+            "charge_id": created.charge_id,
+            "estimated_fee_pesewas": config.provider_fee_for(amount_pesewas),
+            "fee_bps": config.bachs_fee_bps if provider.name == "bachs" else 0,
+        },
         expires_at=now + timedelta(seconds=config.payment_intent_ttl_seconds),
         created_at=now,
         updated_at=now,
@@ -405,107 +458,190 @@ class WebhookResult:
     replayed: bool
     intent: PaymentIntent | None = None
     detail: str = ""
+    http_status: int = 200
 
 
-def handle_webhook(
-    db: Session,
-    *,
-    provider_name: str,
-    headers: dict,
-    body: bytes,
-    config: MoneyConfig,
-    provider: PaymentProvider | None = None,
-    now: datetime | None = None,
-) -> WebhookResult:
-    """Verify + apply a provider webhook exactly once.
+def _record_webhook_event(
+    db: Session, *, provider_name: str, event_id: str, event_type: str,
+    intent: PaymentIntent | None, status: str, payload: dict | None,
+    now: datetime,
+) -> PaymentWebhookEvent:
+    existing = db.scalar(select(PaymentWebhookEvent).where(
+        PaymentWebhookEvent.provider == provider_name,
+        PaymentWebhookEvent.provider_event_id == event_id))
+    if existing is not None:
+        return existing
+    row = PaymentWebhookEvent(
+        id=uuid4(), provider=provider_name, provider_event_id=event_id,
+        event_type=event_type,
+        payment_intent_id=intent.id if intent else None,
+        status=status, payload=payload, processed_at=now, created_at=now)
+    db.add(row)
+    db.flush()
+    return row
 
-    Signature verification happens before anything is recorded as
-    trusted; a replayed provider event id returns the recorded outcome
-    and posts nothing again, and a second capture event for an already
-    captured intent is ignored — no double-credit on replay.
-    """
-    now = now or datetime.now(UTC)
-    provider = provider or provider_for(config)
-    if provider_name != provider.name:
-        raise MoneyError(f"Unknown payment provider '{provider_name}'")
-    event = provider.verify_webhook(headers=headers, body=body)
 
-    recorded = db.scalar(
-        select(PaymentWebhookEvent).where(
-            PaymentWebhookEvent.provider == provider.name,
-            PaymentWebhookEvent.provider_event_id == event.provider_event_id,
-        )
-    )
-    if recorded is not None:
-        intent = (
-            db.get(PaymentIntent, recorded.payment_intent_id)
-            if recorded.payment_intent_id
-            else None
-        )
-        return WebhookResult(
-            status=recorded.status,
-            replayed=True,
-            intent=intent,
-            detail="Webhook already processed; no money moved again",
-        )
-
-    intent = db.scalar(
-        select(PaymentIntent).where(
-            PaymentIntent.provider_reference == event.provider_reference
-        )
-    )
-
-    def record(status: str) -> PaymentWebhookEvent:
-        row = PaymentWebhookEvent(
-            id=uuid4(),
-            provider=provider.name,
-            provider_event_id=event.provider_event_id,
-            event_type=event.event_type,
-            payment_intent_id=intent.id if intent else None,
-            status=status,
-            payload=event.raw,
-            processed_at=now,
-            created_at=now,
-        )
-        db.add(row)
-        db.flush()
-        return row
-
-    if intent is None:
-        record("IGNORED")
-        return WebhookResult("IGNORED", False, None, "Unknown payment intent")
-    if event.amount_pesewas != intent.amount_pesewas or (
-        event.currency != intent.currency
-    ):
-        record("REJECTED")
-        return WebhookResult(
-            "REJECTED", False, intent, "Webhook amount does not match intent"
-        )
-    if event.event_type == "payment.failed":
-        if intent.status != "CAPTURED":
-            intent.status = "FAILED"
-            intent.updated_at = now
-        record("PROCESSED")
-        db.flush()
-        return WebhookResult("PROCESSED", False, intent, "Payment failed")
-    if event.event_type != "payment.captured":
-        record("IGNORED")
-        return WebhookResult("IGNORED", False, intent, "Unhandled event type")
+def _capture_intent(
+    db: Session, *, intent: PaymentIntent, config: MoneyConfig,
+    now: datetime, fee_pesewas: int | None = None,
+    charge_id: str | None = None, source: str = "webhook",
+) -> bool:
     if intent.status == "CAPTURED":
-        record("IGNORED")
-        return WebhookResult(
-            "IGNORED", False, intent, "Intent already captured; not re-credited"
-        )
-
+        return False
+    metadata = dict(intent.intent_metadata or {})
+    fee = fee_pesewas
+    if fee is None:
+        fee = metadata.get("estimated_fee_pesewas")
+    if fee is None:
+        fee = config.provider_fee_for(intent.amount_pesewas)
+    fee = max(0, min(int(fee), intent.amount_pesewas))
+    metadata.update({
+        "actual_fee_pesewas": fee,
+        "net_pesewas": intent.amount_pesewas - fee,
+        "capture_source": source,
+    })
+    if charge_id:
+        metadata["charge_id"] = charge_id
+    intent.intent_metadata = metadata
     intent.status = "CAPTURED"
     intent.captured_at = now
     intent.updated_at = now
     order = db.get(CourierOrder, intent.order_id)
     _apply_capture(db, order=order, intent=intent, config=config, now=now)
+    db.flush()
+    return True
+
+
+def _apply_refund_event(
+    db: Session, *, event: WebhookEvent, now: datetime
+) -> WebhookResult:
+    refund = db.scalar(select(Refund).where(
+        Refund.provider_reference == event.refund_id)) if event.refund_id else None
+    if refund is None and event.refund_reference:
+        # Our refund reference is embedded in the idempotency key.
+        refund = db.scalar(select(Refund).where(
+            Refund.idempotency_key.like(f"%{event.refund_reference}%")))
+    if refund is None:
+        return WebhookResult("IGNORED", False, None,
+                             "Unknown refund", http_status=409)
+    if event.event_type == "refund.paid":
+        refund.status = "PROCESSED"
+    elif event.event_type == "refund.failed" and refund.status != "FAILED":
+        refund.status = "FAILED"
+        order = db.get(CourierOrder, refund.order_id)
+        # Reverse the creation posting; original Bachs fee stays expensed.
+        post_ledger(
+            db, kind="REFUND_FAILED_REVERSAL",
+            idempotency_key=f"refund-failed:{refund.id}",
+            entries=[(PROVIDER_CLEARING, refund.amount_pesewas, 0),
+                     (order_escrow_account(refund.order_id), 0,
+                      refund.amount_pesewas)],
+            order_id=refund.order_id,
+            memo=f"Refund failed and reversed for {order.reference if order else refund.order_id}",
+            now=now)
+        if order is not None and order.payment_state == "REFUNDED":
+            order.payment_state = "PAID"
+            order.updated_at = now
+    refund.updated_at = now
+    db.flush()
+    intent = db.get(PaymentIntent, refund.payment_intent_id) \
+        if refund.payment_intent_id else None
+    return WebhookResult("PROCESSED", False, intent, "Refund event applied")
+
+
+def handle_webhook(
+    db: Session, *, provider_name: str, headers: dict, body: bytes,
+    config: MoneyConfig, provider: PaymentProvider | None = None,
+    now: datetime | None = None,
+) -> WebhookResult:
+    """Verify + apply a provider webhook exactly once.
+
+    Only signed collection.succeeded (mapped payment.captured) fulfils.
+    Every delivery, including signature failures, is audit-logged.
+    Unknown references return 409 so Bachs retries
+    amount mismatches
+    and already-captured intents are 2xx business-final outcomes.
+    """
+    now = now or datetime.now(UTC)
+    provider = provider or provider_for(config)
+    if provider_name != provider.name:
+        raise MoneyError(f"Unknown payment provider '{provider_name}'")
+    try:
+        event = provider.verify_webhook(headers=headers, body=body)
+    except WebhookVerificationError as exc:
+        digest = hashlib.sha256(body).hexdigest()[:40]
+        _record_webhook_event(
+            db, provider_name=provider.name,
+            event_id=f"rejected:{digest}", event_type="signature.rejected",
+            intent=None, status="REJECTED",
+            payload={"signature_valid": False, "error": str(exc),
+                     "body_sha256": hashlib.sha256(body).hexdigest()},
+            now=now)
+        db.flush()
+        raise
+    recorded = db.scalar(select(PaymentWebhookEvent).where(
+        PaymentWebhookEvent.provider == provider.name,
+        PaymentWebhookEvent.provider_event_id == event.provider_event_id))
+    if recorded is not None:
+        intent = db.get(PaymentIntent, recorded.payment_intent_id) \
+            if recorded.payment_intent_id else None
+        return WebhookResult(recorded.status, True, intent,
+                             "Webhook already processed; no money moved again")
+    if event.event_type.startswith("refund."):
+        result = _apply_refund_event(db, event=event, now=now)
+        _record_webhook_event(
+            db, provider_name=provider.name,
+            event_id=event.provider_event_id, event_type=event.event_type,
+            intent=result.intent, status=result.status,
+            payload=event.raw, now=now)
+        return result
+    intent = db.scalar(select(PaymentIntent).where(
+        PaymentIntent.provider_reference == event.provider_reference))
+    if intent is None and event.checkout_id:
+        # Fallback for a reference race / legacy payload.
+        candidates = db.scalars(select(PaymentIntent).where(
+            PaymentIntent.provider == provider.name)).all()
+        intent = next((i for i in candidates
+                       if (i.intent_metadata or {}).get("checkout_id")
+                       == event.checkout_id), None)
+    def record(status: str) -> None:
+        _record_webhook_event(
+            db, provider_name=provider.name,
+            event_id=event.provider_event_id, event_type=event.event_type,
+            intent=intent, status=status, payload=event.raw, now=now)
+    if intent is None:
+        record("IGNORED")
+        return WebhookResult("IGNORED", False, None,
+                             "Unknown payment reference; retry",
+                             http_status=409)
+    if event.event_type in {"checkout.completed", "payment.underpaid"}:
+        record("IGNORED")
+        return WebhookResult("IGNORED", False, intent,
+                             "Not a fulfilment event; held for ops/reconciler")
+    if event.amount_pesewas != intent.amount_pesewas or event.currency != intent.currency:
+        record("REJECTED")
+        return WebhookResult("REJECTED", False, intent,
+                             "Webhook amount does not match intent")
+    if event.event_type in {"payment.failed", "payment.expired"}:
+        if intent.status != "CAPTURED":
+            intent.status = "FAILED" if event.event_type == "payment.failed" else "EXPIRED"
+            intent.updated_at = now
+        record("PROCESSED")
+        db.flush()
+        return WebhookResult("PROCESSED", False, intent, "Payment not captured")
+    if event.event_type != "payment.captured":
+        record("IGNORED")
+        return WebhookResult("IGNORED", False, intent, "Unhandled event type")
+    if intent.status == "CAPTURED":
+        record("IGNORED")
+        return WebhookResult("IGNORED", False, intent,
+                             "Intent already captured; not re-credited")
+    _capture_intent(db, intent=intent, config=config, now=now,
+                    fee_pesewas=event.fee_pesewas,
+                    charge_id=event.charge_id, source="webhook")
     record("PROCESSED")
     db.flush()
     return WebhookResult("PROCESSED", False, intent, "Payment captured")
-
 
 def _apply_capture(
     db: Session,
@@ -532,12 +668,14 @@ def _apply_capture(
 
     # Prepaid / delivery-fee / fee intents land in order escrow until
     # the fee is earned (delivery) or refunded.
+    fee = int((intent.intent_metadata or {}).get("actual_fee_pesewas", 0))
     post_ledger(
         db,
         kind="PAYMENT_CAPTURED",
         idempotency_key=f"capture:{intent.id}",
         entries=[
-            (PROVIDER_CLEARING, intent.amount_pesewas, 0),
+            (PROVIDER_CLEARING, intent.amount_pesewas - fee, 0),
+            (PLATFORM_PROVIDER_FEE_EXPENSE, fee, 0),
             (order_escrow_account(order.id), 0, intent.amount_pesewas),
         ],
         order_id=order.id,
@@ -592,7 +730,8 @@ class RiderCodState:
 
     def eligible_for(self, goods_pesewas: int) -> tuple[bool, str]:
         """Dispatch gating: over cap / overdue / probation limits block
-        new COD-cash offers only; non-COD work keeps flowing (D9)."""
+        new COD-cash offers only
+        non-COD work keeps flowing (D9)."""
         if goods_pesewas > self.max_per_order_pesewas:
             return False, (
                 "COD amount exceeds this rider's per-order limit "
@@ -607,7 +746,8 @@ class RiderCodState:
 
 
 def rider_cash_outstanding(db: Session, rider_id: UUID) -> int:
-    """Unremitted goods cash held by the rider; never negative."""
+    """Unremitted goods cash held by the rider
+    never negative."""
     collected, remitted = db.execute(
         select(
             func.coalesce(func.sum(CodCollection.collected_goods_pesewas), 0),
@@ -743,7 +883,8 @@ def record_cod_collection(
     """Record the exact-amount COD collection at the door (D9).
 
     Cash posts to the ledger immediately (goods cash held by the rider
-    is the outstanding basis; fee cash is netted at payout). COD_MOMO
+    is the outstanding basis
+    fee cash is netted at payout). COD_MOMO
     creates a payment intent and posts only when the signed webhook
     captures — the rider never holds that money.
     """
@@ -867,14 +1008,25 @@ def _settle_cod_momo_collection(
     now: datetime,
 ) -> None:
     quote = db.get(CourierQuote, order.quote_id)
+    intent = db.get(PaymentIntent, collection.payment_intent_id) \
+        if collection.payment_intent_id else None
+    fee = int((intent.intent_metadata or {}).get("actual_fee_pesewas", 0)) \
+        if intent else 0
+    # F-D4: recipient paid exact total; Bachs fee comes out of the
+    # sender's goods payable, never added at the door.
     entries: list[EntryLine] = [
-        (PROVIDER_CLEARING, collection.expected_total_pesewas, 0),
+        (PROVIDER_CLEARING, collection.expected_total_pesewas - fee, 0),
         (
             sender_cod_payable_account(order.customer_user_id),
             0,
-            collection.expected_goods_pesewas,
+            max(0, collection.expected_goods_pesewas - fee),
         ),
     ]
+    # If fee exceeds goods (tiny goods + recipient-pays delivery fee),
+    # the excess is a platform expense so the ledger still balances.
+    excess_fee = max(0, fee - collection.expected_goods_pesewas)
+    if excess_fee:
+        entries.append((PLATFORM_PROVIDER_FEE_EXPENSE, excess_fee, 0))
     if quote is not None and quote.delivery_fee_payer == "RECIPIENT":
         entries.extend(
             _fee_split_lines(
@@ -1102,7 +1254,8 @@ def charge_fee(
 ) -> FeeCharge | None:
     """Charge one recorded fee: escrow first (prepaid), else receivable.
 
-    Rider share is credited to rider earnings; the platform keeps the
+    Rider share is credited to rider earnings
+    the platform keeps the
     remainder. Zero fees record nothing. Idempotent per key.
     """
     now = now or datetime.now(UTC)
@@ -1177,7 +1330,8 @@ def charge_cancel_fee(
 
     Assumption (flagged for Abdul): the en-route cancel fee is split
     like the delivery fee — rider 85% for the wasted trip, platform
-    the remainder; the GH₵14 rider minimum does not apply to a fee
+    the remainder
+    the GH₵14 rider minimum does not apply to a fee
     smaller than the minimum fare.
     """
     now = now or datetime.now(UTC)
@@ -1223,9 +1377,11 @@ def charge_wait_and_return_fees(
     Wait fee: 5 free minutes, GH₵0.40/min, cap GH₵8 (settled D2),
     credited wholly to the rider who waited (assumption, flagged).
     Return fare: same formula as the outbound fare, capped at the
-    original fee; rider share 85% min GH₵14 like a delivery leg.
+    original fee
+    rider share 85% min GH₵14 like a delivery leg.
     Doorstep refusal therefore costs the sender delivery + return
-    (design §5 / D9 brief); COD goods money is not collected.
+    (design §5 / D9 brief)
+    COD goods money is not collected.
     """
     now = now or datetime.now(UTC)
     pricing = _pricing_from_snapshot(quote)
@@ -1291,11 +1447,13 @@ def refund_order(
     charged from escrow and earlier refunds are respected.
     """
     now = now or datetime.now(UTC)
-    existing = db.scalar(
-        select(Refund).where(Refund.idempotency_key == idempotency_key)
-    )
+    stored_key = idempotency_key
+    existing = db.scalar(select(Refund).where(
+        Refund.idempotency_key.in_(
+            [stored_key, f"{stored_key}|YP-{order.reference}-REFUND"])))
     if existing is not None:
         return existing
+    idempotency_key = f"{stored_key}|YP-{order.reference}-REFUND"
     if amount_pesewas <= 0:
         raise MoneyError("Refund amount must be positive")
     escrow = -account_balance(db, order_escrow_account(order.id))
@@ -1312,12 +1470,23 @@ def refund_order(
         )
         .order_by(PaymentIntent.captured_at.desc())
     )
+    if captured_intent is not None:
+        prior = db.scalar(select(Refund).where(
+            Refund.payment_intent_id == captured_intent.id,
+            Refund.status.in_(["RECORDED", "PROCESSED"])))
+        if prior is not None:
+            raise MoneyError(
+                 "This payment already has a refund; Bachs non-card "
+                "payments allow one refund per payment")
+    charge_id = (captured_intent.intent_metadata or {}).get("charge_id") \
+        if captured_intent else None
+    refund_reference = f"YP-{order.reference}-REFUND"[:128]
     provider_reference = provider.refund(
         provider_reference=(
             captured_intent.provider_reference if captured_intent else None
         ),
         amount_pesewas=amount_pesewas,
-        reason=reason,
+        reason=reason, charge_id=charge_id, reference=refund_reference,
     )
     transaction, _ = post_ledger(
         db,
@@ -1337,7 +1506,7 @@ def refund_order(
         payment_intent_id=captured_intent.id if captured_intent else None,
         amount_pesewas=amount_pesewas,
         reason=reason,
-        status="PROCESSED",
+        status="RECORDED" if provider.name == "bachs" else "PROCESSED",
         provider_reference=provider_reference,
         ledger_transaction_id=transaction.id,
         idempotency_key=idempotency_key,
@@ -1420,7 +1589,8 @@ def create_payout_batch(
     recipient-pays COD, is the net MoMo payout through the provider
     interface (fake stub in v1 — recorded, no money moves). A rider
     whose fee cash covers all earnings gets a zero-net item that
-    clears both balances; net is never negative.
+    clears both balances
+    net is never negative.
     """
     now = now or datetime.now(UTC)
     existing = db.scalar(
@@ -1454,7 +1624,7 @@ def create_payout_batch(
             continue  # below payout minimum; balance carries forward
         rider = db.get(RiderProfile, rider_id)
         user = db.get(User, rider.user_id) if rider else None
-        if net > 0:
+        if net > 0 and provider.name != "bachs":
             provider.payout(
                 amount_pesewas=net,
                 destination=user.phone_e164 if user else str(rider_id),
@@ -1470,7 +1640,7 @@ def create_payout_batch(
                 (PROVIDER_CLEARING, 0, net),
             ],
             rider_id=rider_id,
-            memo="Rider earnings payout (fee cash netted)",
+            memo="Rider earnings payout recorded for manual weekly MoMo (fee cash netted)",
             now=now,
         )
         db.add(
@@ -1628,3 +1798,156 @@ def void_open_intents(
         intent.updated_at = now
     db.flush()
     return len(intents)
+
+
+def list_payment_intents(db: Session, *, limit: int = 100) -> list[PaymentIntent]:
+    return list(db.scalars(select(PaymentIntent)
+                .order_by(PaymentIntent.created_at.desc()).limit(limit)).all())
+
+
+def list_webhook_events(db: Session, *, limit: int = 100) -> list[PaymentWebhookEvent]:
+    return list(db.scalars(select(PaymentWebhookEvent)
+                .order_by(PaymentWebhookEvent.created_at.desc()).limit(limit)).all())
+
+
+def reverify_payment_intent(
+    db: Session, *, intent: PaymentIntent, config: MoneyConfig,
+    provider: PaymentProvider | None = None, now: datetime | None = None,
+) -> dict:
+    """Ask Bachs for the checkout state and capture if it succeeded."""
+    now = now or datetime.now(UTC)
+    if intent.status == "CAPTURED":
+        return {"intent_id": str(intent.id), "status": intent.status,
+                "captured": False, "detail": "Already captured"}
+    checkout_id = (intent.intent_metadata or {}).get("checkout_id")
+    if not checkout_id:
+        raise MoneyError("Payment intent has no Bachs checkout_id to re-verify")
+    provider = provider or provider_for(config)
+    remote = provider.retrieve_intent(checkout_id=checkout_id)
+    captured = False
+    if remote.status == "CAPTURED":
+        if remote.amount_pesewas != intent.amount_pesewas:
+            raise MoneyError("Bachs amount does not match intent; held for ops")
+        captured = _capture_intent(
+            db, intent=intent, config=config, now=now,
+            fee_pesewas=remote.fee_pesewas, charge_id=remote.charge_id,
+            source="reverify")
+    elif remote.status in {"FAILED", "EXPIRED"}:
+        intent.status = remote.status
+        intent.updated_at = now
+    db.flush()
+    return {"intent_id": str(intent.id), "status": intent.status,
+            "remote_status": remote.status, "captured": captured,
+            "detail": "Re-verified with Bachs"}
+
+
+def mark_payment_paid(
+    db: Session, *, intent: PaymentIntent, evidence_reference: str,
+    config: MoneyConfig, now: datetime | None = None,
+) -> PaymentIntent:
+    """Evidence-based manual capture
+    idempotent, never double-credits."""
+    if not evidence_reference.strip():
+        raise MoneyError("Mark-paid needs dashboard evidence reference")
+    now = now or datetime.now(UTC)
+    if intent.status != "CAPTURED":
+        metadata = dict(intent.intent_metadata or {})
+        metadata["mark_paid_evidence"] = evidence_reference.strip()
+        intent.intent_metadata = metadata
+        _capture_intent(db, intent=intent, config=config, now=now,
+                        source="manual_mark_paid")
+        _record_webhook_event(
+            db, provider_name=intent.provider,
+            event_id=f"manual:{intent.id}", event_type="manual.mark_paid",
+            intent=intent, status="PROCESSED",
+            payload={"evidence_reference": evidence_reference.strip()}, now=now)
+    db.flush()
+    return intent
+
+
+def reconcile_pending_payments(
+    db: Session, *, config: MoneyConfig,
+    provider: PaymentProvider | None = None,
+    now: datetime | None = None, limit: int = 50,
+) -> dict:
+    """Sweep pending Bachs intents only
+    stop hard on 403/429."""
+    now = now or datetime.now(UTC)
+    cutoff = now - timedelta(seconds=config.payment_reconcile_after_seconds)
+    intents = db.scalars(
+        select(PaymentIntent).where(
+            PaymentIntent.provider == "bachs",
+            PaymentIntent.status.in_(["REQUIRES_PAYMENT", "PROCESSING"]),
+            PaymentIntent.created_at <= cutoff,
+        ).order_by(PaymentIntent.created_at.asc()).limit(limit)).all()
+    provider = provider or provider_for(config)
+    checked = captured = closed = 0
+    stopped: str | None = None
+    for intent in intents:
+        checkout_id = (intent.intent_metadata or {}).get("checkout_id")
+        if not checkout_id:
+            continue
+        try:
+            remote = provider.retrieve_intent(checkout_id=checkout_id)
+        except ProviderError as exc:
+            if exc.provider_status in {403, 429}:
+                stopped = f"Bachs returned {exc.provider_status}; sweep stopped"
+                break
+            continue
+        checked += 1
+        if remote.status == "CAPTURED" and \
+                remote.amount_pesewas == intent.amount_pesewas:
+            if _capture_intent(db, intent=intent, config=config, now=now,
+                               fee_pesewas=remote.fee_pesewas,
+                               charge_id=remote.charge_id,
+                               source="reconciler"):
+                captured += 1
+        elif remote.status in {"FAILED", "EXPIRED"}:
+            intent.status = remote.status
+            intent.updated_at = now
+            closed += 1
+    db.flush()
+    return {"checked": checked, "captured": captured, "closed": closed,
+            "pending_seen": len(intents), "stopped": stopped}
+
+
+def cod_momo_checkout(
+    db: Session, *, order: CourierOrder, quote: CourierQuote,
+    task: DeliveryTask, rider: RiderProfile, config: MoneyConfig,
+    provider: PaymentProvider | None = None, now: datetime | None = None,
+) -> tuple[CodCollection, PaymentIntent | None]:
+    """Create/reuse the doorstep Bachs checkout for a COD-MoMo order."""
+    now = now or datetime.now(UTC)
+    collection = db.scalar(select(CodCollection).where(
+        CodCollection.order_id == order.id))
+    if collection is not None and collection.payment_intent_id:
+        intent = db.get(PaymentIntent, collection.payment_intent_id)
+        if intent is not None and intent.status in {
+                "REQUIRES_PAYMENT", "PROCESSING", "CAPTURED"}:
+            return collection, intent
+        intent = create_payment_intent(
+            db, order=order, purpose="COD_COLLECTION",
+            amount_pesewas=collection.expected_total_pesewas,
+            idempotency_key=f"cod-momo:{order.id}:{uuid4().hex}",
+            payer_phone_e164=quote.recipient_phone_e164,
+            config=config, provider=provider, now=now)
+        collection.payment_intent_id = intent.id
+        collection.reference = intent.provider_reference
+        collection.status = "PENDING_PROVIDER"
+        collection.updated_at = now
+        db.flush()
+        return collection, intent
+    expected = expected_collection(order, quote)
+    collection = record_cod_collection(
+        db, order=order, quote=quote, task=task, rider=rider,
+        method="MOMO", collected_total_pesewas=expected.total_pesewas,
+        reference=None, idempotency_key=f"cod-collection:{order.id}",
+        config=config, provider=provider, now=now)
+    intent = db.get(PaymentIntent, collection.payment_intent_id) \
+        if collection.payment_intent_id else None
+    return collection, intent
+
+def cod_collection_settled(db: Session, order_id: UUID) -> bool:
+    collection = db.scalar(select(CodCollection).where(
+        CodCollection.order_id == order_id))
+    return collection is not None and collection.status == "SETTLED_DIRECT"

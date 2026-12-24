@@ -15,7 +15,8 @@ import { api, API_MODE, ApiError } from "../api";
 import type {
   AdminBoard, AdminRiderResponse, AuditEntry, ClaimResponse,
   CodCollectionResponse, ContactReveal, LockedCodeItem,
-  PricingConfigResponse, ReconciliationResponse, WithoutPinItem,
+  PaymentIntentResponse, PricingConfigResponse, ReconciliationResponse,
+  WebhookEventResponse, WithoutPinItem,
 } from "../api";
 import {
   adminAccessState, claimDaysLeft, claimEntitlement, codSummary,
@@ -52,6 +53,8 @@ export default function AdminPage() {
   const [reveals, setReveals] = useState<ContactReveal[]>([]);
   const [audit, setAudit] = useState<AuditEntry[]>([]);
   const [pricing, setPricing] = useState<PricingConfigResponse | null>(null);
+  const [intents, setIntents] = useState<PaymentIntentResponse[]>([]);
+  const [webhooks, setWebhooks] = useState<WebhookEventResponse[]>([]);
   const [auditGap, setAuditGap] = useState<string | null>(null);
   const [selectedTask, setSelectedTask] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -82,6 +85,8 @@ export default function AdminPage() {
       settle(api.listContactReveals(), setReveals),
       settle(api.listAudit(), setAudit),
       settle(api.getPricingConfig(), setPricing),
+      settle(api.listPaymentIntents(), setIntents),
+      settle(api.listWebhookEvents(), setWebhooks),
     ]);
   }, []);
   useEffect(() => { void load(); }, [load]);
@@ -331,6 +336,35 @@ export default function AdminPage() {
                 return `Payout batch ${b.status}: net ${ghs(b.total_net_pesewas)} to ${b.items.length} riders (provider ${b.provider}).`;
               })}>Create payout batch (all riders)</button>
             </div>
+            <h3>Bachs payments (F5)</h3>
+            <p className="hint">Fulfilment only on signed collection.succeeded.
+              Reconciler sweeps pending only and stops on Bachs 403/429.
+              Rider payouts stay manual weekly MoMo.</p>
+            <div className="row"><button className="btn ghost" disabled={busy}
+              onClick={() => act(async () => {
+                const r = await api.reconcilePayments();
+                return `Reconcile: checked ${r.checked}, captured ${r.captured}, closed ${r.closed}${r.stopped ? ` — ${r.stopped}` : ""}.`;
+              })}>Reconcile pending now</button></div>
+            <table><thead><tr><th>Reference</th><th>Amount</th><th>Status</th>
+              <th>Fee</th><th>Actions</th></tr></thead><tbody>
+              {intents.slice(0, 20).map((i) => <tr key={i.id}>
+                <td>{i.provider_reference ?? i.id}</td>
+                <td>{ghs(i.amount_pesewas)}</td><td>{i.status}</td>
+                <td>{ghs(i.actual_fee_pesewas ?? i.estimated_fee_pesewas)}</td>
+                <td>{i.status !== "CAPTURED" && <>
+                  <button className="btn ghost" disabled={busy} onClick={() =>
+                    act(async () => {
+                      const r = await api.reverifyPayment(i.id);
+                      return `Re-verify: ${JSON.stringify(r)}`; })}>Re-verify</button>{" "}
+                  <button className="btn ghost" disabled={busy} onClick={() => {
+                    if (!needReason()) return;
+                    act(async () => {
+                      const r = await api.markPaymentPaid(i.id, reason);
+                      return `Marked paid ${r.provider_reference} with evidence.`; });
+                  }}>Mark paid (evidence = reason)</button></>}</td></tr>)}
+            </tbody></table>
+            <p className="hint">Recent webhooks: {webhooks.slice(0, 8)
+              .map((w) => `${w.event_type}:${w.status}`).join(" · ") || "none yet"}</p>
             <RefundForm busy={busy} onRefund={(orderId, amount, why) =>
               act(async () => {
                 const r = await api.createRefund(orderId, amount, why);
