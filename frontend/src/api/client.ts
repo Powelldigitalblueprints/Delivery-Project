@@ -219,6 +219,21 @@ export function createLiveApi(baseUrl: string): YenkoPaApi {
       post("/admin/money/refunds",
         { order_id: orderId, amount_pesewas: amountPesewas, reason },
         { "Idempotency-Key": newIdempotencyKey() }),
+    getPaymentConfig: () => call("/payments/config"),
+    createPrepaidIntent: (orderId) =>
+      post(`/courier/orders/${orderId}/payment-intents`,
+        { purpose: "PREPAID_DELIVERY_FEE" },
+        { "Idempotency-Key": newIdempotencyKey() }),
+    codMomoCheckout: (taskId) =>
+      post(`/deliveries/${taskId}/cod-momo-checkout`, {}),
+    listPaymentIntents: () => call("/admin/money/payment-intents"),
+    listWebhookEvents: () => call("/admin/money/webhook-events"),
+    reconcilePayments: () => post("/admin/money/reconcile", {}),
+    reverifyPayment: (intentId) =>
+      post(`/admin/money/payment-intents/${intentId}/reverify`, {}),
+    markPaymentPaid: (intentId, evidence) =>
+      post(`/admin/money/payment-intents/${intentId}/mark-paid`,
+        { evidence_reference: evidence }),
     async listAudit(): Promise<AuditEntry[]> {
       const raw = await call<any>("/admin/ops/audit-log?limit=100");
       return raw.entries.map((e: any) => ({

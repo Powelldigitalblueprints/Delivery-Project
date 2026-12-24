@@ -21,6 +21,10 @@ class PaymentIntentResponse(BaseModel):
     provider_reference: str | None
     status: str
     instructions: str | None = None
+    checkout_url: str | None = None
+    checkout_id: str | None = None
+    estimated_fee_pesewas: int = 0
+    actual_fee_pesewas: int | None = None
     expires_at: datetime | None
     captured_at: datetime | None
     created_at: datetime
@@ -170,3 +174,44 @@ class WebhookResponse(BaseModel):
     status: str
     replayed: bool
     detail: str
+
+
+class PaymentConfigResponse(BaseModel):
+    provider: str
+    bachs_enabled: bool
+    momo_available: bool
+    cod_cash_available: bool
+    bachs_fee_bps: int
+
+
+class CodMomoCheckoutResponse(BaseModel):
+    collection: CodCollectionResponse
+    intent: PaymentIntentResponse | None = None
+    checkout_url: str | None = None
+    amount_pesewas: int
+    goods_pesewas: int
+    estimated_bachs_fee_pesewas: int
+    sender_payable_after_fee_pesewas: int
+    settled: bool
+
+
+class WebhookEventResponse(BaseModel):
+    id: UUID
+    provider: str
+    provider_event_id: str
+    event_type: str
+    payment_intent_id: UUID | None
+    status: str
+    created_at: datetime
+
+
+class MarkPaidCreate(BaseModel):
+    evidence_reference: str = Field(min_length=3, max_length=500)
+
+
+class ReconcileResponse(BaseModel):
+    checked: int
+    captured: int
+    closed: int
+    pending_seen: int
+    stopped: str | None = None

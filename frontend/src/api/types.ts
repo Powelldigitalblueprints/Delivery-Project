@@ -47,7 +47,7 @@ export interface CourierQuoteResponse {
   pricing_snapshot: Record<string, unknown>; quoted_at: string; expires_at: string;
   /** Frontend-only estimate: backend quote carries no ETA field yet. */
   eta_min_minutes?: number; eta_max_minutes?: number;
-  /** Frontend-only: sender-borne 1.95% COD-MoMo fee (F-D4), not in totals. */
+  /** Frontend-only: sender-borne 3.5% COD-MoMo fee (F-D4), not in totals. */
   cod_momo_sender_fee_pesewas?: number;
 }
 export interface CourierOrderResponse {
@@ -259,6 +259,10 @@ export interface YenkoPaApi extends AdminApi {
   /** POST /uploads/presign — 501 STORAGE_NOT_CONFIGURED until a
    *  private storage provider is configured (fail closed). */
   uploadProofPhoto(fileName: string): Promise<string>;
+  /* F5 Bachs */
+  getPaymentConfig(): Promise<PaymentConfigResponse>;
+  createPrepaidIntent(orderId: string): Promise<PaymentIntentResponse>;
+  codMomoCheckout(taskId: string): Promise<CodMomoCheckoutResponse>;
 }
 
 /* ---- F4 admin contracts (slice 8 + money/claims, verified 2026-12-24) ---- */
@@ -394,4 +398,39 @@ export interface AdminApi {
     reason: string): Promise<RefundResponse>;
   /** GET /admin/ops/audit-log (deliveries.audit; viewing audited). */
   listAudit(): Promise<AuditEntry[]>;
+  listPaymentIntents(): Promise<PaymentIntentResponse[]>;
+  listWebhookEvents(): Promise<WebhookEventResponse[]>;
+  reconcilePayments(): Promise<ReconcileResponse>;
+  reverifyPayment(intentId: string): Promise<Record<string, unknown>>;
+  markPaymentPaid(intentId: string, evidence: string): Promise<PaymentIntentResponse>;
+}
+
+/* ---- F5 Bachs payments ---- */
+export interface PaymentConfigResponse {
+  provider: string; bachs_enabled: boolean; momo_available: boolean;
+  cod_cash_available: boolean; bachs_fee_bps: number;
+}
+export interface PaymentIntentResponse {
+  id: string; order_id: string; purpose: string; amount_pesewas: number;
+  currency: string; provider: string; provider_reference: string | null;
+  status: string; instructions: string | null;
+  checkout_url: string | null; checkout_id: string | null;
+  estimated_fee_pesewas: number; actual_fee_pesewas: number | null;
+  expires_at: string | null; captured_at: string | null; created_at: string;
+}
+export interface CodMomoCheckoutResponse {
+  collection: CodCollectionResponse;
+  intent: PaymentIntentResponse | null;
+  checkout_url: string | null; amount_pesewas: number;
+  goods_pesewas: number; estimated_bachs_fee_pesewas: number;
+  sender_payable_after_fee_pesewas: number; settled: boolean;
+}
+export interface WebhookEventResponse {
+  id: string; provider: string; provider_event_id: string;
+  event_type: string; payment_intent_id: string | null;
+  status: string; created_at: string;
+}
+export interface ReconcileResponse {
+  checked: number; captured: number; closed: number;
+  pending_seen: number; stopped: string | null;
 }

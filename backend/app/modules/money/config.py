@@ -22,6 +22,16 @@ class MoneyConfig:
     payment_provider: str = "fake"
     payment_webhook_secret: str | None = None
     payment_intent_ttl_seconds: int = 900
+    bachs_enabled: bool = False
+    bachs_api_key: str | None = None
+    bachs_webhook_secret: str | None = None
+    bachs_webhook_secret_prev: str | None = None
+    bachs_base_url: str = "https://api.bachs.io"
+    bachs_fee_bps: int = 350
+    bachs_success_url: str | None = None
+    bachs_cancel_url: str | None = None
+    bachs_timeout_seconds: float = 15.0
+    payment_reconcile_after_seconds: int = 120
     rider_payout_minimum_pesewas: int = 0
 
     # Decision D4 settled 2026-12-23 (recommended package): accept declared value <= GH₵500,
@@ -48,7 +58,7 @@ class MoneyConfig:
     # 4 hours once the cap is hit), new-rider probation GH₵200/GH₵500
     # for the first 20 deliveries or 7 days (whichever later), GH₵2.00
     # cash-COD fee split GH₵1 rider / GH₵1 platform, COD_MOMO
-    # <= GH₵2,000 fee-free.
+    # <= GH₵2,000; Bachs 3.5% fee is sender-borne (F-D4).
     cod_cash_max_per_order_pesewas: int = 50000
     cod_rider_cash_cap_pesewas: int = 100000
     cod_remit_deadline_time: str = "22:00"
@@ -67,6 +77,16 @@ class MoneyConfig:
             payment_provider=settings.payment_provider,
             payment_webhook_secret=settings.payment_webhook_secret,
             payment_intent_ttl_seconds=settings.payment_intent_ttl_seconds,
+            bachs_enabled=settings.bachs_enabled,
+            bachs_api_key=settings.bachs_api_key,
+            bachs_webhook_secret=settings.bachs_webhook_secret,
+            bachs_webhook_secret_prev=settings.bachs_webhook_secret_prev,
+            bachs_base_url=settings.bachs_base_url,
+            bachs_fee_bps=settings.bachs_fee_bps,
+            bachs_success_url=settings.bachs_success_url,
+            bachs_cancel_url=settings.bachs_cancel_url,
+            bachs_timeout_seconds=settings.bachs_timeout_seconds,
+            payment_reconcile_after_seconds=settings.payment_reconcile_after_seconds,
             rider_payout_minimum_pesewas=settings.rider_payout_minimum_pesewas,
             liability_max_declared_pesewas=settings.liability_max_declared_pesewas,
             liability_included_cover_pesewas=(
@@ -139,3 +159,10 @@ class MoneyConfig:
                 self.liability_protected_max_declared_pesewas,
             )
         return min(declared_value_pesewas, self.liability_included_cover_pesewas)
+
+
+    def provider_fee_for(self, amount_pesewas: int) -> int:
+        """Estimated Bachs Ghana MoMo fee, rounded half-up to pesewa."""
+        if self.payment_provider != "bachs":
+            return 0
+        return (amount_pesewas * self.bachs_fee_bps + 5000) // 10000

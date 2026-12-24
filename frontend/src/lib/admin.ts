@@ -192,7 +192,7 @@ export function pricingConfigRows(
     ["Rider share", `${PRICING.riderSharePercent}% (min ${g(PRICING.riderMinimumPesewas)})`, "D3"],
     ["Cancel fee en route", g(PRICING.cancelFeeEnRoutePesewas), "D2; wait 5 min free then GH₵0.40/min cap GH₵8"],
     ["COD cash", `fee ${g(PRICING.codCashFeePesewas)}, goods ≤ ${g(PRICING.codCashMaxPesewas)}`, "D9; rider cash cap GH₵1,000"],
-    ["COD MoMo", `goods ≤ ${g(PRICING.codMomoMaxPesewas)}, sender bears 1.95%`, "F-D4; backend settlement F5"],
+    ["COD MoMo", `goods ≤ ${g(PRICING.codMomoMaxPesewas)}, sender bears 3.5%`, "F-D4; backend settlement F5"],
     ["Included cover", g(PRICING.includedCoverPesewas), "D4; protection 3% (min GH₵5) to GH₵2,000"],
     ["Dispatch offers", "25s, rings 2/4/7 km, 10-min expiry", "D5 sequential"],
   ];
@@ -208,7 +208,7 @@ export function pricingConfigRows(
       `D2; wait ${config.wait_free_minutes} min free then ${g(config.wait_per_minute_pesewas)}/min cap ${g(config.wait_cap_pesewas)}`],
     ["COD cash", `fee ${g(config.cod_fee_pesewas)}, goods ≤ ${g(config.cod_cash_max_per_order_pesewas)}`,
       `D9; rider cash cap ${g(config.cod_rider_cash_cap_pesewas)}, remit ${config.cod_remit_deadline_time}`],
-    ["COD MoMo", `goods ≤ ${g(config.cod_momo_max_per_order_pesewas)}, sender bears 1.95%`, "F-D4"],
+    ["COD MoMo", `goods ≤ ${g(config.cod_momo_max_per_order_pesewas)}, sender bears 3.5%`, "F-D4"],
     ["Included cover", g(config.liability_included_cover_pesewas),
       `D4; protection ${config.liability_protection_rate_bps / 100}% (min ${g(config.liability_protection_min_pesewas)}) to ${g(config.liability_protected_max_declared_pesewas)}`],
     ["Dispatch offers",

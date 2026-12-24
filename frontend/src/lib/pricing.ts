@@ -20,10 +20,9 @@ export const PRICING = {
   codCashFeePesewas: 200, // GH₵2 flat, cash COD only (D9)
   codCashMaxPesewas: 50000, // GH₵500/order
   codMomoMaxPesewas: 200000, // GH₵2,000/order
-  /** COD-MoMo collection fee borne by the SENDER (F-D4, stated at booking).
-   *  NOTE: backend currently returns cod_fee_pesewas=0 for COD_MOMO and does
-   *  not add this to total_collectable — F5 must reconcile before live. */
-  codMomoFeeRate: 0.0195,
+  /** Bachs Ghana MoMo fee 3.5%, no cap. COD-MoMo: borne by the SENDER
+   *  (F-D4), deducted from sender payable; recipient pays exact total. */
+  codMomoFeeRate: 0.035,
   includedCoverPesewas: 25000, // GH₵250 included (D4)
   maxDeclaredPesewas: 50000, // GH₵500 unprotected acceptance cap
   protectedMaxDeclaredPesewas: 200000, // GH₵2,000 with protection
@@ -83,8 +82,8 @@ export interface QuoteBreakdown {
   codAmountPesewas: number;
   /** Backend cod_fee: GH₵2 for COD_CASH, else 0. */
   codFeePesewas: number;
-  /** Sender-borne 1.95% COD-MoMo collection fee (display/settlement line,
-   *  deliberately NOT inside totalCollectablePesewas — see note above). */
+  /** Sender-borne Bachs 3.5% fee on the collected total, deducted from
+   *  sender payable — NOT added to totalCollectablePesewas. */
   codMomoSenderFeePesewas: number;
   protectionSelected: boolean;
   protectionFeePesewas: number;
@@ -103,11 +102,11 @@ export function quoteBreakdown(input: {
   const { straightLineM, distanceM } = roadDistanceM(input.pickup, input.dropoff);
   const fee = deliveryFeePesewas(distanceM);
   const codFee = input.paymentMethod === "COD_CASH" ? PRICING.codCashFeePesewas : 0;
-  const codMomoSenderFee = input.paymentMethod === "COD_MOMO"
-    ? roundHalfUp(input.codAmountPesewas * PRICING.codMomoFeeRate) : 0;
   const protectionFee = input.protectionSelected ? protectionFeePesewas(input.declaredValuePesewas) : 0;
   const totalCollectable = input.codAmountPesewas +
     (input.deliveryFeePayer === "RECIPIENT" ? fee + codFee : 0);
+  const codMomoSenderFee = input.paymentMethod === "COD_MOMO"
+    ? roundHalfUp(totalCollectable * PRICING.codMomoFeeRate) : 0;
   // Honest ETA range, never a fake-precise minute (plan §3): ride time at
   // 25 km/h + 10–25 min for assignment/pickup.
   const rideMinutes = (distanceM / 1000 / PRICING.etaSpeedKmh) * 60;

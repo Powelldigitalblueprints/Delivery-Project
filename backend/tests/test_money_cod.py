@@ -4,11 +4,16 @@ D4/D6/D9 settled 2026-12-23 (recommended package); the defaults are
 asserted as config so changing them is a deliberate, visible test change.
 """
 
+import hashlib as _hashlib
+import hmac as _hmac
+import json as _json
+import time as _time
 from collections.abc import Generator
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from uuid import uuid4
 
+import httpx as _httpx
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
@@ -58,7 +63,10 @@ from app.modules.jobs.service import (
 )
 from app.modules.money.config import MoneyConfig
 from app.modules.money.models import MONEY_TABLES, CodCollection, LedgerEntry
+from app.modules.money.models import PaymentWebhookEvent as _PWE
+from app.modules.money.providers import BachsProvider as _Bachs
 from app.modules.money.providers import FakeMoMoProvider, WebhookVerificationError
+from app.modules.money.providers import ProviderDisabled as _Disabled
 from app.modules.money.service import (
     LedgerUnbalanced,
     MoneyError,
@@ -75,6 +83,21 @@ from app.modules.money.service import (
     rider_cash_outstanding,
     rider_cod_state,
     rider_earnings_owed,
+)
+from app.modules.money.service import (
+    cod_momo_checkout as _cod_checkout,
+)
+from app.modules.money.service import (
+    mark_payment_paid as _mark_paid,
+)
+from app.modules.money.service import (
+    payment_availability as _availability,
+)
+from app.modules.money.service import (
+    reconcile_pending_payments as _reconcile,
+)
+from app.modules.money.service import (
+    sender_cod_payable_account as _payable_acct,
 )
 from app.modules.riders.models import RiderProfile, RiderVehicle
 from app.modules.tracking.models import TrackingShareLink
@@ -580,16 +603,24 @@ def test_cod_momo_settles_on_webhook_no_cash(db: Session):
     _sender, result, task = _order(
         db, payment_method="COD_MOMO", cod_amount_pesewas=150000
     )
-    assert result.order.cod_fee_pesewas == 0  # COD_MOMO is fee-free
+    assert result.order.cod_fee_pesewas == 0  # recipient pays no COD fee
     _assign(db, rider, result, task)
     _to_dropoff(db, rider, result, task)
-    complete_delivery(
-        db, task_id=task.id, rider=rider, pin=result.delivery_pin,
-        without_pin_reason=None, proof_photo_key=None, pepper=PEPPER,
-        config=JOB, cod_collected_pesewas=150000 + 1600, now=NOW,
-    )
+    # F5: parcel cannot be released before Bachs confirms payment.
+    from app.modules.courier.models import CourierQuote
+    from app.modules.jobs.service import JobError
+    from app.modules.money.service import cod_momo_checkout
+    quote = db.get(CourierQuote, result.order.quote_id)
+    collection, _intent = cod_momo_checkout(
+        db, order=result.order, quote=quote, task=task, rider=rider,
+        config=CONFIG, now=NOW)
+    with pytest.raises(JobError):
+        complete_delivery(
+            db, task_id=task.id, rider=rider, pin=result.delivery_pin,
+            without_pin_reason=None, proof_photo_key=None, pepper=PEPPER,
+            config=JOB, cod_collected_pesewas=150000 + 1600, now=NOW,
+        )
     db.flush()
-    collection = db.scalar(select(CodCollection))
     assert collection.status == "PENDING_PROVIDER"
     assert rider_cash_outstanding(db, rider.id) == 0
     assert rider_earnings_owed(db, rider.id) == 0  # until capture
@@ -609,6 +640,12 @@ def test_cod_momo_settles_on_webhook_no_cash(db: Session):
     assert rider_earnings_owed(db, rider.id) == 1400
     assert rider_cash_outstanding(db, rider.id) == 0
     assert result.order.payment_state == "COLLECTED"
+    complete_delivery(
+        db, task_id=task.id, rider=rider, pin=result.delivery_pin,
+        without_pin_reason=None, proof_photo_key=None, pepper=PEPPER,
+        config=JOB, cod_collected_pesewas=150000 + 1600, now=NOW,
+    )
+    db.flush()
 
 
 # --- Caps, probation, dispatch gating ---------------------------------------
@@ -904,3 +941,253 @@ def test_webhook_and_rider_endpoints(db: Session, client):
 def test_money_error_codes_are_stable():
     assert MoneyError.code == "MONEY_ERROR"
     assert OverRemittance.code == "OVER_REMITTANCE"
+
+
+# --- F5 Bachs ---------------------------------------------------------------
+
+BACHS_CONFIG = MoneyConfig(
+    payment_provider="bachs", bachs_enabled=True, bachs_api_key="test-key",
+    bachs_webhook_secret="whsec-test",
+    bachs_success_url="https://yenkopa.com/book/payment-return",
+    bachs_cancel_url="https://yenkopa.com/book/payment-return",
+)
+
+
+def _bachs_stub(handler=None):
+    seen = []
+
+    def default(request):
+        seen.append(request)
+        body = _json.loads(request.content or b"{}")
+        if request.url.path.endswith("/v1/checkout-sessions"):
+            return _httpx.Response(201, json={
+                "checkout_id": "chk_1",
+                "checkout_url": "https://checkout.bachs.io/chk_1",
+                "reference": body["reference"], "status": "open"})
+        if "/v1/checkout-sessions/" in request.url.path:
+            return _httpx.Response(200, json={
+                "checkout_id": "chk_1", "reference": "YP-x",
+                "amount": "16.00", "currency": "GHS",
+                "payment_status": "succeeded",
+                "charge": {"id": "chg_1", "amount": "16.00",
+                           "currency": "GHS", "processing_fee": "0.56",
+                           "processing_fee_currency": "GHS"}})
+        if request.url.path.endswith("/v1/refunds"):
+            return _httpx.Response(201, json={
+                "refund_id": "ref_1", "reference": body["reference"],
+                "status": "processing"})
+        return _httpx.Response(404, json={"message": "nope"})
+
+    client = _httpx.Client(transport=_httpx.MockTransport(handler or default))
+    provider = _Bachs(
+        api_key="test-key", webhook_secret="whsec-test",
+        webhook_secret_prev="whsec-prev", enabled=True,
+        success_url="https://yenkopa.com/book/payment-return",
+        cancel_url="https://yenkopa.com/book/payment-return",
+        client=client)
+    return provider, seen
+
+
+def _bachs_webhook(event_type, data, *, secret="whsec-test", event_id="evt_b1"):
+    payload = {"id": event_id, "type": event_type, "data": data}
+    body = _json.dumps(payload, separators=(",", ":")).encode()
+    ts = str(int(_time.time()))
+    sig = _hmac.new(secret.encode(), f"{ts}.".encode() + body,
+                    _hashlib.sha256).hexdigest()
+    return {"x-bachs-timestamp": ts, "x-bachs-signature": sig}, body
+
+
+def test_bachs_checkout_payload_momo_ghs_yp_reference(db: Session):
+    provider, seen = _bachs_stub()
+    intent = provider.create_intent(
+        amount_pesewas=1600, currency="GHS", purpose="PREPAID_DELIVERY_FEE",
+        order_reference="PD-ABC123", payer_phone_e164=None,
+        reference="YP-PD-ABC123-PRE-1")
+    assert intent.checkout_url.startswith("https://checkout.bachs.io/")
+    sent = _json.loads(seen[0].content)
+    assert sent["payment_method_types"] == ["MOMO_GHS"]
+    assert sent["pricing"] == {"price_type": "fixed", "currency": "GHS",
+                               "amount": "16.00"}
+    assert sent["metadata"]["business"] == "YenkoPa"
+
+
+def test_bachs_kill_switch_cod_cash_only(db: Session):
+    config = MoneyConfig(payment_provider="bachs", bachs_enabled=False)
+    avail = _availability(config)
+    assert avail["momo_available"] is False
+    assert avail["cod_cash_available"] is True
+    assert config.provider_fee_for(1600) == 56  # 3.5% of GH₵16
+    provider = _Bachs(api_key="k", webhook_secret="s", enabled=False)
+    with pytest.raises(_Disabled):
+        provider.create_intent(
+            amount_pesewas=1600, currency="GHS", purpose="X",
+            order_reference="PD-1", payer_phone_e164=None,
+            reference="YP-PD-1-PRE-1")
+
+
+def _bachs_prepaid(db):
+    _sender, result, task = _order(
+        db, payment_method="MOMO_PREPAID", cod_amount_pesewas=0)
+    provider, _seen = _bachs_stub()
+    intent = prepaid_intent_for_order(
+        db, order=result.order, config=BACHS_CONFIG, provider=provider, now=NOW)
+    db.flush()
+    return result, task, intent, provider
+
+
+def test_bachs_prepaid_capture_net_of_fee_and_replay(db: Session):
+    result, task, intent, provider = _bachs_prepaid(db)
+    assert intent.provider_reference.startswith("YP-")
+    assert (intent.intent_metadata or {})["estimated_fee_pesewas"] == 56
+    headers, body = _bachs_webhook("collection.succeeded", {
+        "reference": intent.provider_reference, "checkout_id": "chk_1",
+        "charge_id": "chg_1", "status": "SUCCEEDED", "amount": "16.00",
+        "currency": "GHS", "processing_fee": "0.56",
+        "processing_fee_currency": "GHS"})
+    outcome = handle_webhook(db, provider_name="bachs", headers=headers,
+                             body=body, config=BACHS_CONFIG,
+                             provider=provider, now=NOW)
+    assert outcome.status == "PROCESSED"
+    assert intent.status == "CAPTURED"
+    assert task.status == "SEARCHING"
+    # Escrow gross GH₵16; clearing net GH₵15.44; fee expense GH₵0.56.
+    assert account_balance(db, "provider:momo:clearing") == 1544
+    assert account_balance(db, "platform:expense:provider_fees") == 56
+    replay = handle_webhook(db, provider_name="bachs", headers=headers,
+                            body=body, config=BACHS_CONFIG,
+                            provider=provider, now=NOW)
+    assert replay.replayed is True
+    assert account_balance(db, "provider:momo:clearing") == 1544
+
+
+def test_bachs_bad_signature_audited_and_unknown_ref_409(db: Session):
+    _result, _task, intent, provider = _bachs_prepaid(db)
+    headers, body = _bachs_webhook(
+        "collection.succeeded",
+        {"reference": intent.provider_reference, "status": "SUCCEEDED",
+         "amount": "16.00", "currency": "GHS"},
+        secret="wrong", event_id="evt_bad")
+    with pytest.raises(WebhookVerificationError):
+        handle_webhook(db, provider_name="bachs", headers=headers, body=body,
+                       config=BACHS_CONFIG, provider=provider, now=NOW)
+    rejected = db.scalars(select(_PWE).where(_PWE.status == "REJECTED")).all()
+    assert rejected and rejected[0].event_type == "signature.rejected"
+    headers, body = _bachs_webhook(
+        "collection.succeeded",
+        {"reference": "YP-UNKNOWN", "status": "SUCCEEDED",
+         "amount": "16.00", "currency": "GHS"}, event_id="evt_unknown")
+    outcome = handle_webhook(db, provider_name="bachs", headers=headers,
+                             body=body, config=BACHS_CONFIG,
+                             provider=provider, now=NOW)
+    assert outcome.http_status == 409
+
+
+def test_bachs_underpaid_and_checkout_completed_do_not_fulfil(db: Session):
+    _result, task, intent, provider = _bachs_prepaid(db)
+    for i, (etype, data) in enumerate([
+            ("checkout.completed", {"reference": intent.provider_reference,
+                                    "amount": "16.00", "currency": "GHS"}),
+            ("collection.underpaid", {"reference": intent.provider_reference,
+                                      "amount": "10.00", "currency": "GHS"}),
+            ("collection.succeeded", {"reference": intent.provider_reference,
+                                      "status": "ACCEPTED", "amount": "16.00",
+                                      "currency": "GHS"})]):
+        headers, body = _bachs_webhook(etype, data, event_id=f"evt_hold_{i}")
+        outcome = handle_webhook(db, provider_name="bachs", headers=headers,
+                                 body=body, config=BACHS_CONFIG,
+                                 provider=provider, now=NOW)
+        assert outcome.status == "IGNORED"
+    assert intent.status != "CAPTURED"
+    assert task.status != "SEARCHING"
+
+
+def test_bachs_cod_momo_fee_deducted_sender_payable(db: Session):
+    rider = _rider(db)
+    sender, result, task = _order(
+        db, payment_method="COD_MOMO", cod_amount_pesewas=50000)
+    _assign(db, rider, result, task)
+    provider, _seen = _bachs_stub()
+    quote = db.get(CourierQuote, result.order.quote_id)
+    collection, intent = _cod_checkout(
+        db, order=result.order, quote=quote, task=task, rider=rider,
+        config=BACHS_CONFIG, provider=provider, now=NOW)
+    total = collection.expected_total_pesewas
+    fee = BACHS_CONFIG.provider_fee_for(total)
+    headers, body = _bachs_webhook("collection.succeeded", {
+        "reference": intent.provider_reference, "checkout_id": "chk_1",
+        "charge_id": "chg_2", "status": "SUCCEEDED",
+        "amount": f"{total / 100:.2f}", "currency": "GHS",
+        "processing_fee": f"{fee / 100:.2f}",
+        "processing_fee_currency": "GHS"}, event_id="evt_cod_bachs")
+    outcome = handle_webhook(db, provider_name="bachs", headers=headers,
+                             body=body, config=BACHS_CONFIG,
+                             provider=provider, now=NOW)
+    assert outcome.status == "PROCESSED"
+    assert collection.status == "SETTLED_DIRECT"
+    # Sender payable = goods − 3.5% fee on the collected total.
+    assert account_balance(db, _payable_acct(sender.id)) == -(50000 - fee)
+
+
+def test_bachs_refund_one_per_payment_and_failed_reversal(db: Session):
+    result, _task, intent, provider = _bachs_prepaid(db)
+    headers, body = _bachs_webhook("collection.succeeded", {
+        "reference": intent.provider_reference, "checkout_id": "chk_1",
+        "charge_id": "chg_1", "status": "SUCCEEDED", "amount": "16.00",
+        "currency": "GHS", "processing_fee": "0.56",
+        "processing_fee_currency": "GHS"}, event_id="evt_refund_src")
+    handle_webhook(db, provider_name="bachs", headers=headers, body=body,
+                   config=BACHS_CONFIG, provider=provider, now=NOW)
+    refund = refund_order(
+        db, order=result.order, amount_pesewas=1600, reason="cancelled",
+        idempotency_key="refund-1", config=BACHS_CONFIG, provider=provider,
+        now=NOW)
+    assert refund.status == "RECORDED"  # async until refund.paid
+    with pytest.raises(MoneyError):
+        refund_order(
+            db, order=result.order, amount_pesewas=100, reason="again",
+            idempotency_key="refund-2", config=BACHS_CONFIG,
+            provider=provider, now=NOW)
+    headers, body = _bachs_webhook("refund.failed", {
+        "refund_id": "ref_1",
+        "reference": f"YP-{result.order.reference}-REFUND",
+        "amount": "16.00"}, event_id="evt_refund_failed")
+    outcome = handle_webhook(db, provider_name="bachs", headers=headers,
+                             body=body, config=BACHS_CONFIG,
+                             provider=provider, now=NOW)
+    assert outcome.status == "PROCESSED"
+    assert refund.status == "FAILED"
+
+
+def test_bachs_reconciler_captures_pending_and_stops_on_429(db: Session):
+    _result, _task, intent, provider = _bachs_prepaid(db)
+    intent.created_at = NOW - timedelta(hours=1)
+    db.flush()
+    outcome = _reconcile(db, config=BACHS_CONFIG, provider=provider, now=NOW)
+    assert outcome["captured"] == 1
+    assert intent.status == "CAPTURED"
+
+    _r2, _t2, intent2, _p2 = _bachs_prepaid(db)
+    intent2.created_at = NOW - timedelta(hours=1)
+    db.flush()
+
+    def limited(request):
+        return _httpx.Response(429, json={"message": "slow down"})
+
+    provider2, _ = _bachs_stub(limited)
+    outcome = _reconcile(db, config=BACHS_CONFIG, provider=provider2, now=NOW)
+    assert outcome["stopped"] and "429" in outcome["stopped"]
+    assert intent2.status != "CAPTURED"
+
+
+def test_mark_paid_evidence_idempotent(db: Session):
+    _result, _task, intent, _provider = _bachs_prepaid(db)
+    with pytest.raises(MoneyError):
+        _mark_paid(db, intent=intent, evidence_reference="  ",
+                   config=BACHS_CONFIG, now=NOW)
+    _mark_paid(db, intent=intent, evidence_reference="Bachs dashboard chg_9",
+               config=BACHS_CONFIG, now=NOW)
+    assert intent.status == "CAPTURED"
+    clearing = account_balance(db, "provider:momo:clearing")
+    _mark_paid(db, intent=intent, evidence_reference="Bachs dashboard chg_9",
+               config=BACHS_CONFIG, now=NOW)
+    assert account_balance(db, "provider:momo:clearing") == clearing
