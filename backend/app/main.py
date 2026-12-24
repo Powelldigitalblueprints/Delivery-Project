@@ -21,6 +21,10 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         from app.core.startup import run_startup_migrations
 
         run_startup_migrations()
+    if settings.admin_bootstrap_phone:
+        from app.core.startup import run_admin_bootstrap
+
+        run_admin_bootstrap(settings.admin_bootstrap_phone)
     if settings.run_workers_in_process:
         from app.workers.in_process import start_in_process_workers, stop_in_process_workers
 

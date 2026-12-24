@@ -163,7 +163,9 @@ def payment_availability(config: MoneyConfig) -> dict:
     return {
         "provider": config.payment_provider,
         "bachs_enabled": bachs_live,
-        "momo_available": config.payment_provider == "fake" or bachs_live,
+        # MoMo is only offered when Bachs is actually live; the fake
+        # provider must never advertise it to customers (smoke 2026-12-24).
+        "momo_available": bachs_live,
         "cod_cash_available": True,
         "bachs_fee_bps": config.bachs_fee_bps,
     }
