@@ -149,6 +149,24 @@ class Settings(BaseSettings):
     run_workers_in_process: bool = False
     run_migrations_on_startup: bool = False
 
+    # One-shot first-admin bootstrap (no shell on Render free): when
+    # set to a Ghana mobile number, startup idempotently grants that
+    # already-registered user the seeded 'admin' role. Unset = off.
+    # Remove the env var after the grant is logged; leaving it set is
+    # a no-op but keeps a standing privilege path in config.
+    admin_bootstrap_phone: str | None = None
+
+    @field_validator("admin_bootstrap_phone")
+    @classmethod
+    def validate_admin_bootstrap_phone(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        from app.modules.identity.phone_numbers import normalize_ghana_mobile_number
+
+        # Invalid config fails loudly at startup rather than silently
+        # never granting (normalize raises ValueError subclass).
+        return normalize_ghana_mobile_number(value)
+
     @field_validator("api_v1_prefix")
     @classmethod
     def normalise_api_prefix(cls, value: str) -> str:
