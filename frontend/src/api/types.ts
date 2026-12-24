@@ -105,6 +105,102 @@ export interface AvailabilityResponse {
   last_location_at: string | null;
 }
 
+/* ---- F3 rider contracts (backend slices 1/4/5/7, verified 2026-12-24) ---- */
+
+/** GET/POST /riders/me[/apply] — status PENDING/APPROVED/REJECTED/SUSPENDED. */
+export interface RiderProfileResponse {
+  id: string; user_id: string; first_name: string; last_name: string;
+  date_of_birth: string; emergency_contact_name: string;
+  emergency_contact_phone_e164: string; status: string;
+  rejection_reason: string | null; reviewed_at: string | null;
+  created_at: string; updated_at: string;
+}
+export interface RiderApplicationCreate {
+  first_name: string; last_name: string; date_of_birth: string;
+  emergency_contact_name: string; emergency_contact_phone: string;
+}
+export type VehicleType = "MOTORCYCLE" | "CAR" | "VAN" | "BICYCLE";
+export interface RiderVehicleCreate {
+  vehicle_type: VehicleType; make: string; model: string;
+  colour: string; registration_number: string;
+}
+export interface RiderVehicleResponse extends RiderVehicleCreate {
+  id: string; rider_id: string; is_active: boolean;
+  created_at: string; updated_at: string;
+}
+export type RiderDocumentType = "GOVERNMENT_ID" | "DRIVERS_LICENCE"
+  | "VEHICLE_REGISTRATION" | "VEHICLE_INSURANCE" | "PROFILE_PHOTO";
+/** NOTE: backend takes a pre-existing private storage_key. There is no
+ *  upload/presign endpoint yet — live document + proof-photo upload is
+ *  a flagged gap (mock assigns a SAMPLE key). */
+export interface RiderDocumentCreate {
+  document_type: RiderDocumentType; storage_key: string;
+  original_filename: string; mime_type: string; expires_on: string | null;
+}
+export interface RiderDocumentResponse {
+  id: string; rider_id: string; document_type: string;
+  original_filename: string; mime_type: string; expires_on: string | null;
+  status: string; review_note: string | null; reviewed_at: string | null;
+  created_at: string;
+}
+
+/** Full party detail — only from GET /deliveries/{task_id}/job, only for
+ *  the assigned rider, every reveal logged (D7). Offers never carry it. */
+export interface JobParty {
+  name: string; phone_e164: string; address_text: string; area: string;
+  city: string; landmark: string | null; ghana_post_gps: string | null;
+  latitude: number; longitude: number;
+}
+export interface JobResponse {
+  task_id: string; order_id: string; reference: string; status: string;
+  proof_type: string | null; payment_method: string; payment_state: string;
+  delivery_fee_pesewas: number; cod_amount_pesewas: number;
+  cod_fee_pesewas: number; total_collectable_pesewas: number;
+  currency: string; package_category: string; package_description: string;
+  package_weight_kg: number; package_size_band: string;
+  package_fragile: boolean; leave_at_door: boolean;
+  leave_at_door_instruction: string | null;
+  sender: JobParty; recipient: JobParty;
+  cancel_fee_pesewas: number; cancel_fee_state: string;
+  assigned_at: string | null; picked_up_at: string | null;
+  delivered_at: string | null;
+}
+export interface CompleteDeliveryPayload {
+  pin: string | null;
+  without_pin_reason: string | null;
+  proof_photo_key: string | null;
+  cod_collected_pesewas: number | null;
+  cod_collection_method: "CASH" | "MOMO" | null;
+  cod_reference: string | null;
+}
+export interface CodCollectionResponse {
+  id: string; order_id: string; task_id: string; rider_id: string;
+  method: string; status: string; expected_goods_pesewas: number;
+  expected_fee_pesewas: number; expected_cod_fee_pesewas: number;
+  expected_total_pesewas: number; collected_total_pesewas: number;
+  collected_goods_pesewas: number; remitted_pesewas: number;
+  outstanding_pesewas: number; reference: string | null;
+  collected_at: string; remit_due_at: string | null;
+}
+/** GET /riders/me/earnings — totals only; no today/week/per-job rows yet. */
+export interface RiderEarningsResponse {
+  rider_id: string; earnings_owed_pesewas: number;
+  fee_cash_held_pesewas: number; cod_cash_outstanding_pesewas: number;
+  cod_cash_cap_pesewas: number; cod_max_per_order_pesewas: number;
+  cod_on_probation: boolean; cod_overdue_pesewas: number;
+  completed_deliveries: number;
+}
+export interface RemittanceResponse {
+  id: string; rider_id: string; amount_pesewas: number; method: string;
+  reference: string | null; outstanding_after_pesewas: number;
+  created_at: string;
+}
+/** Frontend-only shape for today/week/per-job (mock SAMPLE; live gap). */
+export interface EarningsHistoryEntry {
+  taskId: string; reference: string; completedAt: string;
+  earningsPesewas: number; codCollectedPesewas: number;
+}
+
 /** The surface every page uses. Mock and live implementations both satisfy it. */
 export interface YenkoPaApi {
   readonly mode: "mock" | "live";
@@ -120,4 +216,36 @@ export interface YenkoPaApi {
   setAvailability(isOnline: boolean): Promise<AvailabilityResponse>;
   listOffers(): Promise<OfferResponse[]>;
   respondToOffer(offerId: string, accept: boolean): Promise<OfferResponse>;
+  /* F3 rider */
+  getRiderProfile(): Promise<RiderProfileResponse>;
+  applyAsRider(payload: RiderApplicationCreate): Promise<RiderProfileResponse>;
+  listVehicles(): Promise<RiderVehicleResponse[]>;
+  addVehicle(payload: RiderVehicleCreate): Promise<RiderVehicleResponse>;
+  listDocuments(): Promise<RiderDocumentResponse[]>;
+  submitDocument(payload: RiderDocumentCreate): Promise<RiderDocumentResponse>;
+  /** POST /riders/me/location — heartbeat while online/on a job. */
+  postLocation(latitude: number, longitude: number,
+    accuracyM: number | null): Promise<AvailabilityResponse>;
+  /** GET /deliveries/{task_id}/job — assigned rider only, reveal logged.
+   *  GAP: no "current job" endpoint; the app persists task_id on accept.
+   *  Terminal jobs 404 here (phones hide again), so keep the last
+   *  transition response for the delivered/returned summary. */
+  getJob(taskId: string): Promise<JobResponse>;
+  arrivePickup(taskId: string): Promise<JobResponse>;
+  confirmPickup(taskId: string, code: string): Promise<JobResponse>;
+  depart(taskId: string): Promise<JobResponse>;
+  arriveDropoff(taskId: string): Promise<JobResponse>;
+  completeDelivery(taskId: string,
+    payload: CompleteDeliveryPayload): Promise<JobResponse>;
+  unableToDeliver(taskId: string, reason: string,
+    contactAttempts: number): Promise<JobResponse>;
+  returnComplete(taskId: string, code: string): Promise<JobResponse>;
+  getEarnings(): Promise<RiderEarningsResponse>;
+  recordRemittance(amountPesewas: number, method: "MOMO" | "CASH",
+    reference: string | null): Promise<RemittanceResponse>;
+  /** GAP (live throws): no per-job earnings history endpoint yet. */
+  getEarningsHistory(): Promise<EarningsHistoryEntry[]>;
+  /** GAP (live throws): no photo/document upload endpoint yet;
+   *  backend expects a pre-existing private storage_key. */
+  uploadProofPhoto(fileName: string): Promise<string>;
 }

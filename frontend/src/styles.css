@@ -58,3 +58,8 @@ td:last-child,th:last-child{text-align:right;font-variant-numeric:tabular-nums}
 .pin-tab.on{border-color:var(--green);background:#e6f4ec}
 .pin-tab .in{color:var(--green-dark)}
 .pin-tab .out{color:var(--danger)}
+
+/* F3 rider: COD cap bar + separators */
+.capbar{height:14px;background:#eee7d6;border-radius:999px;overflow:hidden;margin:.7rem 0;border:1px solid var(--line)}
+.capbar>div{height:100%;background:var(--green);transition:width .3s}
+hr{border:0;border-top:1.5px solid var(--line);margin:1.2rem 0}
