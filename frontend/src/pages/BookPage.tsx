@@ -1,0 +1,230 @@
+import { useMemo, useState } from "react";
+import { Link } from "react-router-dom";
+import { api, type CourierOrderResponse, type CourierQuoteCreate, type CourierQuoteResponse } from "../api";
+import { checkZone, PILOT_ZONE_NAME, PRESET_PLACES } from "../lib/geofence";
+import { ghs, pesewasFromGhs, quoteBreakdown, type PaymentMethod } from "../lib/pricing";
+import { normalizeGhanaPhone, validateBooking, type BookingDraft } from "../lib/validation";
+
+const STEPS = ["Pickup", "Dropoff", "Package", "Quote & pay", "Confirmed"];
+const initial: BookingDraft = {
+  senderName: "", senderPhone: "", recipientName: "", recipientPhone: "",
+  pickupArea: "Osu", pickupAddress: "", pickupLandmark: "",
+  pickupLat: 5.556, pickupLng: -0.182,
+  dropoffArea: "Labadi", dropoffAddress: "", dropoffLandmark: "",
+  ghanaPostGps: "", dropoffLat: 5.564, dropoffLng: -0.143,
+  category: "PARCEL", description: "", weightKg: 1, sizeBand: "SMALL",
+  declaredValuePesewas: 0, protectionSelected: false, fragile: false,
+  prohibitedAttested: false, paymentMethod: "COD_CASH",
+  deliveryFeePayer: "RECIPIENT", codAmountPesewas: 0,
+};
+
+export default function BookPage() {
+  const [step, setStep] = useState(0);
+  const [d, setD] = useState<BookingDraft>(initial);
+  const [declaredGhs, setDeclaredGhs] = useState("");
+  const [codGhs, setCodGhs] = useState("");
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [quote, setQuote] = useState<CourierQuoteResponse | null>(null);
+  const [order, setOrder] = useState<CourierOrderResponse | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [fatal, setFatal] = useState("");
+  const set = <K extends keyof BookingDraft>(k: K, v: BookingDraft[K]) => {
+    setD((p) => ({ ...p, [k]: v })); setQuote(null);
+  };
+
+  const zone = useMemo(() => checkZone(
+    { latitude: d.pickupLat, longitude: d.pickupLng },
+    { latitude: d.dropoffLat, longitude: d.dropoffLng }), [d]);
+  const estimate = useMemo(() => quoteBreakdown({
+    pickup: { latitude: d.pickupLat, longitude: d.pickupLng },
+    dropoff: { latitude: d.dropoffLat, longitude: d.dropoffLng },
+    paymentMethod: d.paymentMethod, deliveryFeePayer: d.deliveryFeePayer,
+    codAmountPesewas: d.codAmountPesewas,
+    declaredValuePesewas: d.declaredValuePesewas,
+    protectionSelected: d.protectionSelected,
+  }), [d]);
+
+  const payload = (): CourierQuoteCreate => ({
+    sender_name: d.senderName.trim(), sender_phone: normalizeGhanaPhone(d.senderPhone),
+    recipient_name: d.recipientName.trim(), recipient_phone: normalizeGhanaPhone(d.recipientPhone),
+    pickup: { address_text: d.pickupAddress.trim(), area: d.pickupArea, city: "Accra",
+      landmark: d.pickupLandmark.trim(), ghana_post_gps: null,
+      latitude: d.pickupLat, longitude: d.pickupLng },
+    dropoff: { address_text: d.dropoffAddress.trim(), area: d.dropoffArea, city: "Accra",
+      landmark: d.dropoffLandmark.trim(),
+      ghana_post_gps: d.ghanaPostGps.trim() ? d.ghanaPostGps.trim().toUpperCase() : null,
+      latitude: d.dropoffLat, longitude: d.dropoffLng },
+    package: { category: d.category as CourierQuoteCreate["package"]["category"],
+      description: d.description.trim(), weight_kg: d.weightKg,
+      size_band: d.sizeBand as "SMALL" | "MEDIUM" | "LARGE",
+      declared_value_pesewas: d.declaredValuePesewas, fragile: d.fragile,
+      prohibited_items_attested: d.prohibitedAttested, attestation_version: "v1" },
+    payment_method: d.paymentMethod,
+    delivery_fee_payer: d.paymentMethod === "MOMO_PREPAID" ? "SENDER" : d.deliveryFeePayer,
+    cod_amount_pesewas: d.paymentMethod === "MOMO_PREPAID" ? 0 : d.codAmountPesewas,
+    declared_value_protection: d.protectionSelected,
+    leave_at_door: false, leave_at_door_instruction: null,
+  });
+
+  async function getQuote() {
+    const errs = validateBooking(d);
+    setErrors(errs);
+    if (Object.keys(errs).length) { setFatal("Please fix the highlighted fields."); return; }
+    setBusy(true); setFatal("");
+    try { setQuote(await api.createQuote(payload())); }
+    catch (e) { setFatal(e instanceof Error ? e.message : "Could not get a quote."); }
+    finally { setBusy(false); }
+  }
+  async function confirm() {
+    if (!quote) return;
+    setBusy(true); setFatal("");
+    try {
+      const o = await api.confirmOrder(quote.id, crypto.randomUUID());
+      setOrder(o); setStep(4);
+    } catch (e) { setFatal(e instanceof Error ? e.message : "Could not confirm."); }
+    finally { setBusy(false); }
+  }
+  function useMyLocation(which: "pickup" | "dropoff") {
+    if (!navigator.geolocation) { setFatal("Location is not available on this device."); return; }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => which === "pickup"
+        ? (set("pickupLat", pos.coords.latitude), set("pickupLng", pos.coords.longitude))
+        : (set("dropoffLat", pos.coords.latitude), set("dropoffLng", pos.coords.longitude)),
+      () => setFatal("Could not get your location. Pick an area instead."),
+      { timeout: 8000 });
+  }
+  const placeSelect = (which: "pickup" | "dropoff") => (
+    <select aria-label={`${which} area`} value={which === "pickup" ? d.pickupArea : d.dropoffArea}
+      onChange={(e) => {
+        const p = PRESET_PLACES.find((x) => x.area === e.target.value);
+        if (!p) return;
+        if (which === "pickup") { set("pickupArea", p.area); set("pickupLat", p.latitude); set("pickupLng", p.longitude); }
+        else { set("dropoffArea", p.area); set("dropoffLat", p.latitude); set("dropoffLng", p.longitude); }
+      }}>
+      {PRESET_PLACES.map((p) => <option key={p.area} value={p.area}>{p.label}</option>)}
+    </select>
+  );
+  const err = (k: string) => errors[k] ? <div className="err">{errors[k]}</div> : null;
+
+  if (order) return (
+    <main className="wrap">
+      <div className="ok"><h2>Booked — {order.reference}</h2>
+        <p>We are finding your rider. The recipient gets an SMS with the tracking link and PIN.</p></div>
+      <section className="card"><h3>Delivery PIN — shown once</h3>
+        <div className="pin" aria-label="Delivery PIN">{order.delivery_pin ?? "••••"}</div>
+        <p className="hint">The recipient gives this 4-digit PIN to the rider at the door.
+          It will not be shown again here. Pickup code for you: <strong>{order.pickup_code ?? "—"}</strong></p>
+        {order.tracking_url && <p>Tracking link: <Link to={order.tracking_url}>{order.tracking_url}</Link></p>}
+        <p>Total to collect at the door: <strong>{ghs(order.total_collectable_pesewas)}</strong></p>
+        <div className="row"><Link className="btn" to="/orders">My orders</Link>
+          <button className="btn ghost" onClick={() => { setOrder(null); setQuote(null); setStep(0); }}>Book another</button></div>
+      </section>
+    </main>
+  );
+
+  return (
+    <main className="wrap">
+      <div className="hero"><h1>Send it today. Pay at the door.</h1>
+        <p>YenkoPa — let's go well. Pilot zone: {PILOT_ZONE_NAME}. Base GH₵10 + GH₵2/km, minimum GH₵16. No surge — price you see is the price.</p></div>
+      <div className="steps">{STEPS.map((s, i) =>
+        <span key={s} className={`step ${i === step ? "on" : ""}`}>{i + 1}. {s}</span>)}</div>
+      {fatal && <div className="warn" role="alert">{fatal}</div>}
+      {!zone.bothInZone && step < 4 && (
+        <div className="warn"><strong>Outside the pilot zone?</strong>{" "}
+          {!zone.pickupInZone && "Pickup "}{!zone.pickupInZone && !zone.dropoffInZone && "and "}
+          {!zone.dropoffInZone && "dropoff "}looks outside {PILOT_ZONE_NAME}.
+          We may not find a rider yet — you can still request, or join the waitlist via support.</div>)}
+
+      {step === 0 && <section className="card"><h2>Pickup</h2>
+        <label>Your name</label><input value={d.senderName} onChange={(e) => set("senderName", e.target.value)} autoComplete="name" />{err("senderName")}
+        <label>Your phone (MoMo number)</label><input value={d.senderPhone} onChange={(e) => set("senderPhone", e.target.value)} inputMode="tel" placeholder="024 000 0000" />{err("senderPhone")}
+        <label>Pickup area</label>{placeSelect("pickup")}
+        <label>Pickup address</label><input value={d.pickupAddress} onChange={(e) => set("pickupAddress", e.target.value)} placeholder="House / shop / office" />{err("pickupAddress")}
+        <label>Nearby landmark</label><input value={d.pickupLandmark} onChange={(e) => set("pickupLandmark", e.target.value)} placeholder="e.g. Opposite the filling station" />{err("pickupLandmark")}
+        <p className="hint">Pin: {d.pickupLat.toFixed(4)}, {d.pickupLng.toFixed(4)} (map pin-drop arrives in F2)</p>
+        <div className="row"><button className="btn ghost" onClick={() => useMyLocation("pickup")}>Use my location</button>
+          <button className="btn" onClick={() => setStep(1)}>Continue</button></div></section>}
+
+      {step === 1 && <section className="card"><h2>Dropoff & recipient</h2>
+        <label>Recipient name</label><input value={d.recipientName} onChange={(e) => set("recipientName", e.target.value)} />{err("recipientName")}
+        <label>Recipient phone</label><input value={d.recipientPhone} onChange={(e) => set("recipientPhone", e.target.value)} inputMode="tel" placeholder="055 000 0000" />{err("recipientPhone")}
+        <label>Dropoff area</label>{placeSelect("dropoff")}
+        <label>Delivery address</label><input value={d.dropoffAddress} onChange={(e) => set("dropoffAddress", e.target.value)} />{err("dropoffAddress")}
+        <label>Nearby landmark</label><input value={d.dropoffLandmark} onChange={(e) => set("dropoffLandmark", e.target.value)} />{err("dropoffLandmark")}
+        <label>GhanaPost GPS code (optional)</label>
+        <input value={d.ghanaPostGps} onChange={(e) => set("ghanaPostGps", e.target.value.toUpperCase())} placeholder="GA-123-4567" />{err("ghanaPostGps")}
+        <p className="hint">Pin: {d.dropoffLat.toFixed(4)}, {d.dropoffLng.toFixed(4)}</p>
+        <div className="row"><button className="btn ghost" onClick={() => setStep(0)}>Back</button>
+          <button className="btn ghost" onClick={() => useMyLocation("dropoff")}>Use my location</button>
+          <button className="btn" onClick={() => setStep(2)}>Continue</button></div></section>}
+
+      {step === 2 && <section className="card"><h2>Package</h2>
+        <label>Category</label>
+        <select value={d.category} onChange={(e) => set("category", e.target.value)}>
+          <option value="PARCEL">Parcel</option><option value="FOOD">Food</option>
+          <option value="ELECTRONICS">Electronics</option><option value="CLOTHING">Clothing</option>
+          <option value="FRAGILE_GOODS">Fragile goods</option><option value="OTHER">Other</option></select>
+        <label>What is inside?</label><input value={d.description} onChange={(e) => set("description", e.target.value)} />{err("description")}
+        <div className="grid two"><div><label>Weight (kg, max 15)</label>
+          <input type="number" min="0.1" max="15" step="0.1" value={d.weightKg}
+            onChange={(e) => set("weightKg", Number(e.target.value))} />{err("weightKg")}</div>
+          <div><label>Size</label><select value={d.sizeBand} onChange={(e) => set("sizeBand", e.target.value)}>
+            <option value="SMALL">Small</option><option value="MEDIUM">Medium</option>
+            <option value="LARGE">Large</option></select></div></div>
+        <label>Declared value (GH₵)</label>
+        <input inputMode="decimal" value={declaredGhs} placeholder="0"
+          onChange={(e) => { setDeclaredGhs(e.target.value); set("declaredValuePesewas", pesewasFromGhs(e.target.value)); }} />{err("declaredValue")}
+        <p className="hint">Included cover up to GH₵250 of declared value. Declared over GH₵500 needs protection.</p>
+        <label className="check"><input type="checkbox" checked={d.protectionSelected}
+          onChange={(e) => set("protectionSelected", e.target.checked)} />
+          <span>Add protection — 3% of declared value (min GH₵5), covers full declared value up to GH₵2,000.</span></label>
+        <label className="check"><input type="checkbox" checked={d.fragile}
+          onChange={(e) => set("fragile", e.target.checked)} /><span>Fragile — handle with care.</span></label>
+        <label className="check"><input type="checkbox" checked={d.prohibitedAttested}
+          onChange={(e) => set("prohibitedAttested", e.target.checked)} />
+          <span>I confirm this parcel contains no prohibited items (no letters/documents for others,
+            alcohol, medication, dangerous or illegal goods).</span></label>{err("prohibitedAttested")}
+        <div className="row"><button className="btn ghost" onClick={() => setStep(1)}>Back</button>
+          <button className="btn" onClick={() => setStep(3)}>See price</button></div></section>}
+
+      {step === 3 && <section className="card"><h2>Quote & payment</h2>
+        {([["COD_CASH", "Pay at the door — cash", "Recipient pays goods + delivery in cash. GH₵2 cash-handling fee. Goods up to GH₵500."],
+           ["COD_MOMO", "Pay at the door — MoMo", "Recipient pays by MoMo at the door. Goods up to GH₵2,000. Sender bears the 1.95% collection fee."],
+           ["MOMO_PREPAID", "Prepay delivery by MoMo", "Sender prepays the delivery fee. No goods amount collected."]] as Array<[PaymentMethod, string, string]>)
+          .map(([m, title, sub]) => (
+            <label key={m} className={`radio-card ${d.paymentMethod === m ? "sel" : ""}`}>
+              <input type="radio" name="pay" checked={d.paymentMethod === m}
+                onChange={() => { set("paymentMethod", m); if (m === "MOMO_PREPAID") set("deliveryFeePayer", "SENDER"); }} />{" "}
+              {title}<div className="hint">{sub}</div></label>))}
+        {d.paymentMethod !== "MOMO_PREPAID" && <>
+          <label>Goods amount recipient pays (GH₵)</label>
+          <input inputMode="decimal" value={codGhs} placeholder="e.g. 150"
+            onChange={(e) => { setCodGhs(e.target.value); set("codAmountPesewas", pesewasFromGhs(e.target.value)); }} />{err("codAmount")}
+          <label>Who pays the delivery fee?</label>
+          <select value={d.deliveryFeePayer} onChange={(e) => set("deliveryFeePayer", e.target.value as "SENDER" | "RECIPIENT")}>
+            <option value="RECIPIENT">Recipient (at the door)</option>
+            <option value="SENDER">Sender (prepaid separately)</option></select></>}
+        <table aria-label="Price breakdown"><tbody>
+          <tr><td>Distance (est.)</td><td>{(estimate.distanceM / 1000).toFixed(1)} km</td></tr>
+          <tr><td>Delivery fee</td><td>{ghs(estimate.deliveryFeePesewas)}</td></tr>
+          <tr><td>ETA</td><td>{estimate.etaMinMinutes}–{estimate.etaMaxMinutes} min</td></tr>
+          {estimate.codFeePesewas > 0 && <tr><td>Cash COD fee</td><td>{ghs(estimate.codFeePesewas)}</td></tr>}
+          {estimate.codMomoSenderFeePesewas > 0 &&
+            <tr><td>COD MoMo fee 1.95% (sender bears)</td><td>{ghs(estimate.codMomoSenderFeePesewas)}</td></tr>}
+          {estimate.protectionFeePesewas > 0 &&
+            <tr><td>Protection (cover to {ghs(estimate.coverCapPesewas)})</td><td>{ghs(estimate.protectionFeePesewas)}</td></tr>}
+          <tr className="total"><td>Collect at the door</td><td>{ghs(estimate.totalCollectablePesewas)}</td></tr>
+        </tbody></table>
+        <p className="hint">Before you confirm: included cover up to GH₵250 (more with protection).
+          Cancel after rider is en route: GH₵8. Waiting: first 5 min free, then GH₵0.40/min (cap GH₵8).
+          Return fare uses the same formula, capped at the original fee. No surge.</p>
+        {quote && <div className="ok">Quote locked until {new Date(quote.expires_at).toLocaleTimeString()} —
+          fee {ghs(quote.delivery_fee_pesewas)}, collect {ghs(quote.total_collectable_pesewas)}.</div>}
+        <div className="row"><button className="btn ghost" onClick={() => setStep(2)}>Back</button>
+          {!quote
+            ? <button className="btn amber" disabled={busy} onClick={getQuote}>{busy ? "Pricing…" : "Get exact quote"}</button>
+            : <button className="btn" disabled={busy} onClick={confirm}>{busy ? "Booking…" : "Confirm booking"}</button>}
+        </div></section>}
+    </main>
+  );
+}
