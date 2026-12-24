@@ -202,7 +202,7 @@ export interface EarningsHistoryEntry {
 }
 
 /** The surface every page uses. Mock and live implementations both satisfy it. */
-export interface YenkoPaApi {
+export interface YenkoPaApi extends AdminApi {
   readonly mode: "mock" | "live";
   register(phone: string, password: string): Promise<MessageResponse>;
   verifyPhone(phone: string, code: string): Promise<MessageResponse>;
@@ -248,4 +248,110 @@ export interface YenkoPaApi {
   /** GAP (live throws): no photo/document upload endpoint yet;
    *  backend expects a pre-existing private storage_key. */
   uploadProofPhoto(fileName: string): Promise<string>;
+}
+
+/* ---- F4 admin contracts (slice 8 + money/claims, verified 2026-12-24) ---- */
+import type { AdminBoard } from "../lib/admin";
+export type { AdminBoard, BoardRider, BoardTask, DispatchOfferView } from "../lib/admin";
+
+export interface AdminRiderResponse extends RiderProfileResponse {
+  reviewed_by: string | null;
+  suspension_effects: Record<string, unknown> | null;
+}
+export interface LockedCodeItem {
+  order_id: string; reference: string; status: string;
+  pickup_code_locked_at: string | null; delivery_pin_locked_at: string | null;
+  pickup_code_attempts: number; delivery_pin_attempts: number;
+}
+export interface AdminDeliveryResponse {
+  task_id: string; order_id: string | null; reference: string | null;
+  status: string; assigned_rider_id: string | null; proof_type: string | null;
+  version: number; delivered_at: string | null; returned_at: string | null;
+}
+export interface WithoutPinItem {
+  task_id: string; order_id: string | null; reference: string | null;
+  status: string; assigned_rider_id: string | null;
+  proof_photo_key: string | null; reason: string | null;
+  delivered_at: string | null; disposition: string | null;
+  disposition_note: string | null; dispositioned_at: string | null;
+}
+export interface ContactReveal {
+  id: string; task_id: string; order_id: string | null;
+  viewer_user_id: string; viewer_role: string; revealed_fields: string;
+  created_at: string;
+}
+export interface ClaimResponse {
+  id: string; order_id: string; task_id: string; claimant_user_id: string;
+  claim_type: string; status: string; description: string;
+  claimed_amount_pesewas: number; declared_value_pesewas: number;
+  protection_selected: boolean; protection_fee_pesewas: number;
+  cover_cap_pesewas: number; delivery_fee_pesewas: number;
+  evidence_photo_keys: string[]; proof_of_value_key: string | null;
+  window_anchor_at: string; claim_deadline_at: string; submitted_at: string;
+  approved_goods_pesewas: number | null;
+  approved_fee_refund_pesewas: number | null;
+  approved_total_pesewas: number | null; reserve_draw_pesewas: number;
+  platform_shortfall_pesewas: number; approved_at: string | null;
+  rejection_reason: string | null; rejected_at: string | null;
+  payout_method: string | null; payout_reference: string | null;
+  paid_at: string | null; created_at: string; updated_at: string;
+}
+export interface ReconciliationResponse {
+  ledger_total_debit_pesewas: number; ledger_total_credit_pesewas: number;
+  ledger_balanced: boolean; account_balances: Record<string, number>;
+  provider_clearing_pesewas: number; escrow_held_pesewas: number;
+  sender_cod_payable_pesewas: number; rider_earnings_owed_pesewas: number;
+  rider_cash_outstanding_pesewas: number;
+  customer_receivables_pesewas: number; claims_reserve_pesewas: number;
+  open_cod_collections: CodCollectionResponse[];
+  overdue_cod_collections: CodCollectionResponse[];
+  payment_intents_by_status: Record<string, number>;
+}
+export interface PayoutBatchResponse {
+  id: string; status: string; provider: string;
+  provider_reference: string | null; total_gross_pesewas: number;
+  total_cash_offset_pesewas: number; total_net_pesewas: number;
+  items: Array<{ rider_id: string; gross_pesewas: number;
+    cash_offset_pesewas: number; net_pesewas: number; status: string }>;
+  paid_at: string | null; created_at: string;
+}
+export interface RefundResponse {
+  id: string; order_id: string; amount_pesewas: number; reason: string;
+  status: string; provider_reference: string | null; created_at: string;
+}
+/** Frontend audit view: backend audit logs are write-only (gap); only
+ *  contact-reveals are readable. Mock supplies SAMPLE audit rows. */
+export interface AuditEntry {
+  id: string; at: string; actor: string; action: string;
+  target: string; detail: string;
+}
+
+export interface AdminApi {
+  /** GAP live (501): no admin board/task/dispatch endpoint yet. */
+  getBoard(): Promise<AdminBoard>;
+  listAdminRiders(status?: string): Promise<AdminRiderResponse[]>;
+  reviewRider(id: string, action: "approve" | "reject" | "suspend",
+    reason: string | null): Promise<AdminRiderResponse>;
+  listLockedCodes(): Promise<LockedCodeItem[]>;
+  unlockCode(orderId: string, codeType: "PICKUP_CODE" | "DELIVERY_PIN",
+    reason: string): Promise<{ unlocked: boolean; reference: string }>;
+  forceTransition(taskId: string, toStatus: string, reason: string,
+    riderId: string | null): Promise<AdminDeliveryResponse>;
+  reassign(taskId: string, riderId: string, reason: string,
+    custodyNote: string | null): Promise<AdminDeliveryResponse>;
+  listWithoutPin(includeDispositioned: boolean): Promise<WithoutPinItem[]>;
+  dispositionWithoutPin(taskId: string,
+    disposition: "ACCEPTED" | "ESCALATED" | "INVALID_PROOF",
+    note: string): Promise<WithoutPinItem>;
+  listContactReveals(): Promise<ContactReveal[]>;
+  listClaims(status?: string): Promise<ClaimResponse[]>;
+  claimAction(id: string, action: "start-review" | "approve" | "reject" | "pay",
+    body: Record<string, unknown>): Promise<ClaimResponse>;
+  getReconciliation(): Promise<ReconciliationResponse>;
+  listCodCollections(): Promise<CodCollectionResponse[]>;
+  createPayoutBatch(riderIds: string[] | null): Promise<PayoutBatchResponse>;
+  createRefund(orderId: string, amountPesewas: number,
+    reason: string): Promise<RefundResponse>;
+  /** GAP live (501): audit log write-only; contact-reveals readable. */
+  listAudit(): Promise<AuditEntry[]>;
 }

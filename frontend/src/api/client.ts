@@ -133,5 +133,51 @@ export function createLiveApi(baseUrl: string): YenkoPaApi {
         "Photo upload is not available yet — the backend needs a storage key from ops upload.",
         "PHOTO_UPLOAD_NOT_AVAILABLE");
     },
+
+    /* F4 admin — real slice-8/money/claims contracts. Board + audit
+       log have no backend read endpoint yet: flagged 501, not faked. */
+    async getBoard() {
+      throw new ApiError(501,
+        "Live board is not available yet — backend has no admin task/dispatch/rider-location endpoint. Queues below are live.",
+        "ADMIN_BOARD_NOT_AVAILABLE");
+    },
+    listAdminRiders: (status) =>
+      call(`/admin/riders${status ? `?status=${encodeURIComponent(status)}` : ""}`),
+    reviewRider: (id, action, reason) =>
+      post(`/admin/riders/${id}/${action}`, { reason }),
+    listLockedCodes: () => call("/admin/ops/locked-codes"),
+    unlockCode: (orderId, codeType, reason) =>
+      post(`/admin/ops/orders/${orderId}/unlock-code`,
+        { code_type: codeType, reason }),
+    forceTransition: (taskId, toStatus, reason, riderId) =>
+      post(`/admin/ops/deliveries/${taskId}/force-transition`,
+        { to_status: toStatus, reason, rider_id: riderId },
+        { "Idempotency-Key": newIdempotencyKey() }),
+    reassign: (taskId, riderId, reason, custodyNote) =>
+      post(`/admin/ops/deliveries/${taskId}/reassign`,
+        { rider_id: riderId, reason, custody_note: custodyNote }),
+    listWithoutPin: (include) =>
+      call(`/admin/ops/without-pin?include_dispositioned=${include}`),
+    dispositionWithoutPin: (taskId, disposition, note) =>
+      post(`/admin/ops/without-pin/${taskId}/disposition`,
+        { disposition, note }),
+    listContactReveals: () => call("/admin/ops/contact-reveals?limit=100"),
+    listClaims: (status) =>
+      call(`/admin/claims${status ? `?status=${encodeURIComponent(status)}` : ""}`),
+    claimAction: (id, action, body) => post(`/admin/claims/${id}/${action}`, body),
+    getReconciliation: () => call("/admin/money/reconciliation"),
+    listCodCollections: () => call("/admin/money/cod-collections"),
+    createPayoutBatch: (riderIds) =>
+      post("/admin/money/payout-batches", { rider_ids: riderIds },
+        { "Idempotency-Key": newIdempotencyKey() }),
+    createRefund: (orderId, amountPesewas, reason) =>
+      post("/admin/money/refunds",
+        { order_id: orderId, amount_pesewas: amountPesewas, reason },
+        { "Idempotency-Key": newIdempotencyKey() }),
+    async listAudit() {
+      throw new ApiError(501,
+        "Audit log is write-only in the backend; contact-reveals below are the readable audit surface.",
+        "AUDIT_LOG_NOT_AVAILABLE");
+    },
   };
 }
