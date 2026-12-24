@@ -1,11 +1,13 @@
-# YenkoPa frontend (F2 map pin-drop + live tracking)
+# YenkoPa frontend (F3 rider job flow, stacked on F2)
 
 **YenkoPa — let's go well. Pay at the door.**
 
 React + Vite + TypeScript PWA serving four surfaces from one codebase:
 customer booking, recipient tracking (`/t/:token`), rider, admin.
-Plan: `delivery-project-frontend-deployment-plan-2026-12-23.md` (F1 shell, F2 maps).
-Backend contracts verified against `main` 6a05127 on 2026-12-24.
+Plan: `delivery-project-frontend-deployment-plan-2026-12-23.md`
+(F1 shell, F2 maps, F3 rider). Stacked PR: base `feat/f2-map-tracking`.
+Backend contracts verified against `main` on 2026-12-24
+(slices 1/4/5/7 rider endpoints).
 
 ## Run
 
@@ -53,8 +55,24 @@ No secrets belong in this app or in `.env` files committed to the repo.
   (`WS /deliveries/{task_id}/track?share_token=…`) when a response carries
   `task_id`. Mock mode simulates the rider along the route (SAMPLE-labelled,
   OTP 123456 unchanged).
-- Rider shell: online toggle + 25-second offer card wired to dispatch
-  endpoints; job flow/earnings/onboarding labelled F3 placeholders.
+- F3 rider app (`/rider`): onboarding (apply, vehicle, documents, approval
+  status), online/offline toggle, location heartbeat every 15 s
+  (`POST /riders/me/location`) with stale warning past the backend's 60 s
+  dispatch-freshness rule + wake-lock attempt, sequential 25 s offer card
+  (countdown, vibration, expiry auto-decline; rings 2/4/7 km, areas/money
+  only), full job flow — navigate (Google Maps + OSM deep links) →
+  arriving pickup → pickup-code verify → depart/en route → arriving
+  dropoff → delivery PIN (attempts-left + lockout UI, backend max 5) →
+  without-PIN photo+reason flagged flow (D10) → unable-to-deliver
+  (5-min wait timer + contact attempts) / return flow (sender instructs
+  return, rider proves hand-back with pickup code). Sender/recipient
+  phones reveal only after assignment via the job endpoint, with logged
+  notice (D7). COD exact-amount collection at completion, earnings owed /
+  fee cash / COD outstanding vs cap (near/at-cap/overdue warnings,
+  probation), remittance recording (same day by 22:00), today/week/per-job
+  earnings in mock. Mock mode simulates a full SAMPLE job offer→delivered
+  incl. COD (pickup code 2468, PIN 1357; decline cascades to a second
+  offer; 5-min wait fast-forwarded and labelled).
 - Admin shell: board/queue placeholders mapped to real endpoints (F4).
 - PWA: manifest + hand-written service worker caching the shell only —
   API/tracking responses are never cached; booking fails honestly offline.
@@ -72,7 +90,18 @@ No secrets belong in this app or in `.env` files committed to the repo.
 - OSM public tiles/Nominatim are pilot-volume only; use a dedicated tile
   provider / self-hosted Nominatim before scale (`VITE_TILE_URL`,
   `VITE_NOMINATIM_URL`).
-- Rider job flow, location posting, earnings/COD, onboarding docs: **F3**.
+- Rider contract gaps for backend (flagged in UI, not faked): no
+  `GET /riders/me/current-job` (app persists `task_id` on accept; terminal
+  jobs 404 on the job endpoint so the last transition response is kept for
+  the summary); no photo/document upload or presign endpoint (payloads need
+  a pre-existing private `storage_key` — live UI asks for an ops-uploaded
+  key, mock assigns a SAMPLE key); earnings endpoint is totals-only (no
+  today/week/per-job rows live); `JobResponse` carries no code-attempt
+  counters/lock state, arriving timestamps, rider earnings or COD-collected
+  state (UI parses attempt errors and tracks arrival locally); no rider
+  pre-pickup cancel/release endpoint (service exists, no route); rider
+  cannot initiate return after unable-to-deliver (sender/system only, by
+  design — UI waits and polls).
 - Admin queues wired live: **F4**. Paystack live MoMo + webhook proof: **F5**
   (backend MoMo is still a stub; COD-MoMo 1.95% sender fee is display-only
   until backend settlement carries it — `cod_fee_pesewas` is 0 for COD_MOMO).

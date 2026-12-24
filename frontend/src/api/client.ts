@@ -9,8 +9,14 @@ export const setAccessToken = (t: string | null) =>
   t ? localStorage.setItem(TOKEN_KEY, t) : localStorage.removeItem(TOKEN_KEY);
 
 export class ApiError extends Error {
-  constructor(public status: number, message: string) { super(message); }
+  /** Stable backend machine code, e.g. CODE_LOCKED, OFFER_EXPIRED. */
+  constructor(public status: number, message: string,
+    public code: string | null = null) { super(message); }
 }
+
+export const newIdempotencyKey = (): string =>
+  globalThis.crypto?.randomUUID?.()
+  ?? `ykp-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
 
 /** Live client: talks to VITE_API_BASE_URL (must include /api/v1). */
 export function createLiveApi(baseUrl: string): YenkoPaApi {
@@ -28,12 +34,14 @@ export function createLiveApi(baseUrl: string): YenkoPaApi {
     }
     if (!res.ok) {
       let detail = `Request failed (${res.status}).`;
+      let code: string | null = null;
       try {
         const body = await res.json();
         detail = typeof body?.detail === "string" ? body.detail
           : body?.detail?.detail ?? detail;
+        code = typeof body?.detail?.code === "string" ? body.detail.code : null;
       } catch { /* keep default */ }
-      throw new ApiError(res.status, detail);
+      throw new ApiError(res.status, detail, code);
     }
     return (await res.json()) as T;
   }
@@ -77,5 +85,53 @@ export function createLiveApi(baseUrl: string): YenkoPaApi {
     listOffers: () => call("/riders/me/offers"),
     respondToOffer: (offerId, accept) =>
       post(`/dispatch/offers/${offerId}/${accept ? "accept" : "decline"}`, accept ? {} : { reason: null }),
+    /* F3 rider — real backend contracts (slices 1/4/5/7). */
+    getRiderProfile: () => call("/riders/me"),
+    applyAsRider: (payload) => post("/riders/me/apply", payload),
+    listVehicles: () => call("/riders/me/vehicles"),
+    addVehicle: (payload) => post("/riders/me/vehicles", payload),
+    listDocuments: () => call("/riders/me/documents"),
+    submitDocument: (payload) => post("/riders/me/documents", payload),
+    postLocation: (latitude, longitude, accuracyM) =>
+      post("/riders/me/location",
+        { latitude, longitude, accuracy_m: accuracyM }),
+    getJob: (taskId) => call(`/deliveries/${encodeURIComponent(taskId)}/job`),
+    arrivePickup: (taskId) => post(`/deliveries/${taskId}/arrive-pickup`, {},
+      { "Idempotency-Key": newIdempotencyKey() }),
+    confirmPickup: (taskId, code) =>
+      post(`/deliveries/${taskId}/confirm-pickup`, { code },
+        { "Idempotency-Key": newIdempotencyKey() }),
+    depart: (taskId) => post(`/deliveries/${taskId}/depart`, {},
+      { "Idempotency-Key": newIdempotencyKey() }),
+    arriveDropoff: (taskId) => post(`/deliveries/${taskId}/arrive-dropoff`, {},
+      { "Idempotency-Key": newIdempotencyKey() }),
+    completeDelivery: (taskId, payload) =>
+      post(`/deliveries/${taskId}/complete`, payload,
+        { "Idempotency-Key": newIdempotencyKey() }),
+    unableToDeliver: (taskId, reason, contactAttempts) =>
+      post(`/deliveries/${taskId}/unable-to-deliver`,
+        { reason, contact_attempts: contactAttempts },
+        { "Idempotency-Key": newIdempotencyKey() }),
+    returnComplete: (taskId, code) =>
+      post(`/deliveries/${taskId}/return-complete`, { code },
+        { "Idempotency-Key": newIdempotencyKey() }),
+    getEarnings: () => call("/riders/me/earnings"),
+    recordRemittance: (amountPesewas, method, reference) =>
+      post("/riders/me/cod-remittance",
+        { amount_pesewas: amountPesewas, method, reference },
+        { "Idempotency-Key": newIdempotencyKey() }),
+    async getEarningsHistory() {
+      // Flagged gap, not faked: backend earnings is totals-only.
+      throw new ApiError(501,
+        "Per-job earnings history is not available from the backend yet.",
+        "EARNINGS_HISTORY_NOT_AVAILABLE");
+    },
+    async uploadProofPhoto() {
+      // Flagged gap, not faked: no upload/presign endpoint exists;
+      // complete/document payloads need a private storage_key.
+      throw new ApiError(501,
+        "Photo upload is not available yet — the backend needs a storage key from ops upload.",
+        "PHOTO_UPLOAD_NOT_AVAILABLE");
+    },
   };
 }

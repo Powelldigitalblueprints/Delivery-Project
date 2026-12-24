@@ -1,118 +1,778 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, type OfferResponse } from "../api";
-import { ghs } from "../lib/pricing";
+import {
+  api, ApiError, type EarningsHistoryEntry, type JobResponse,
+  type OfferResponse, type RiderDocumentResponse, type RiderDocumentType,
+  type RiderEarningsResponse, type RiderProfileResponse,
+  type RiderVehicleResponse,
+} from "../api";
+import { ghs, pesewasFromGhs } from "../lib/pricing";
+import {
+  JOB_STEPS, RIDER_RULES, codCapLevel, codCapPercent,
+  googleMapsDirectionsUrl, isFourDigitCode, isTerminalJob, jobStepIndex,
+  locationAgeSeconds, locationIsStale, nextRiderAction, offerExpired,
+  offerSecondsLeft, osmDirectionsUrl, parseCodeAttempt, summariseEarnings,
+  validateUnableToDeliver, validateWithoutPin,
+} from "../lib/rider";
+
+const TASK_KEY = "yenkopa.rider_task_id";
+const isMock = api.mode === "mock";
+const errMsg = (e: unknown) =>
+  e instanceof Error ? e.message : "Something went wrong.";
 
 /**
- * Rider shell (F1): online toggle + 25s offer card wired to dispatch
- * endpoints (PUT /riders/me/availability, GET /riders/me/offers,
- * POST /dispatch/offers/:id/accept|decline). Job flow, location posting,
- * earnings/COD screens are F3 placeholders — labelled, not faked.
- * Pilot truth: keep this screen on; background location needs Capacitor (F7).
+ * Rider app (F3): onboarding/status, online toggle + location heartbeat,
+ * 25s sequential offer, full job flow (navigate -> arriving pickup ->
+ * pickup code -> en route -> arriving dropoff -> PIN / without-PIN
+ * photo+reason flagged -> unable/return), phone reveal after assignment
+ * only (logged, D7), COD collection + remit/cap, earnings.
+ * Pilot: keep screen on; background location needs Capacitor (F7).
  */
 export default function RiderPage() {
+  const [profile, setProfile] = useState<RiderProfileResponse | null>(null);
+  const [noProfile, setNoProfile] = useState(false);
+  const [vehicles, setVehicles] = useState<RiderVehicleResponse[]>([]);
+  const [documents, setDocuments] = useState<RiderDocumentResponse[]>([]);
   const [online, setOnline] = useState(false);
   const [offer, setOffer] = useState<OfferResponse | null>(null);
   const [secondsLeft, setSecondsLeft] = useState(0);
+  const [job, setJob] = useState<JobResponse | null>(null);
+  const [earnings, setEarnings] = useState<RiderEarningsResponse | null>(null);
+  const [history, setHistory] = useState<EarningsHistoryEntry[] | null>(null);
   const [msg, setMsg] = useState("");
-  const [job, setJob] = useState<string | null>(null);
-  const timer = useRef<number | undefined>(undefined);
+  const [busy, setBusy] = useState(false);
+  const [lastFixAt, setLastFixAt] = useState<number | null>(null);
+  const [fixError, setFixError] = useState("");
+  const [nowMs, setNowMs] = useState(Date.now());
+  const [arrivedDropoffAt, setArrivedDropoffAt] = useState<number | null>(null);
+  const offerIdRef = useRef<string | null>(null);
 
-  const poll = useCallback(async () => {
-    try {
-      const offers = await api.listOffers();
-      setOffer(offers[0] ?? null);
-    } catch { /* keep last state; ops fallback is a phone call at pilot */ }
+  const loadEarnings = useCallback(async () => {
+    try { setEarnings(await api.getEarnings()); } catch { /* no profile yet */ }
+    try { setHistory(await api.getEarningsHistory()); }
+    catch { setHistory(null); } // live gap: totals only
   }, []);
-  useEffect(() => {
-    if (!online) return;
-    poll();
-    const id = setInterval(poll, 5000);
-    return () => clearInterval(id);
-  }, [online, poll]);
-  useEffect(() => {
-    window.clearInterval(timer.current);
-    if (!offer) return;
-    const tick = () => setSecondsLeft(Math.max(0,
-      Math.ceil((new Date(offer.expires_at).getTime() - Date.now()) / 1000)));
-    tick();
-    timer.current = window.setInterval(tick, 250);
-    if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
-    return () => window.clearInterval(timer.current);
-  }, [offer]);
 
-  async function toggle() {
-    try {
-      const r = await api.setAvailability(!online);
-      setOnline(r.is_online);
-      setMsg(r.is_online ? "You are online. Keep this screen on while waiting for offers."
-        : "You are offline.");
-      if (!r.is_online) setOffer(null);
-    } catch (e) { setMsg(e instanceof Error ? e.message : "Could not change availability."); }
+  const loadJob = useCallback(async (taskId: string) => {
+    const j = await api.getJob(taskId);
+    setJob(j);
+    if (j.status === "ARRIVING_DROPOFF")
+      setArrivedDropoffAt((prev) => prev ?? Date.now());
+    return j;
+  }, []);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        setProfile(await api.getRiderProfile());
+        setVehicles(await api.listVehicles().catch(() => []));
+        setDocuments(await api.listDocuments().catch(() => []));
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 404) setNoProfile(true);
+      }
+      await loadEarnings();
+      const saved = localStorage.getItem(TASK_KEY);
+      if (saved) {
+        try { await loadJob(saved); setOnline(true); }
+        catch { localStorage.removeItem(TASK_KEY); }
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    const id = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, []);
+
+  /* Offer polling while online, not on a job (sequential, D5) */
+  useEffect(() => {
+    if (!online || job) return;
+    let stop = false;
+    const poll = async () => {
+      try {
+        const offers = await api.listOffers();
+        if (!stop) setOffer(offers[0] ?? null);
+      } catch { /* keep last state; ops phone call is pilot fallback */ }
+    };
+    poll();
+    const id = setInterval(poll, 4000);
+    return () => { stop = true; clearInterval(id); };
+  }, [online, job]);
+
+  /* Countdown; expiry auto-declines (backend cascades to next rider) */
+  useEffect(() => {
+    if (!offer) { offerIdRef.current = null; return; }
+    if (offerIdRef.current !== offer.id) {
+      offerIdRef.current = offer.id;
+      if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
+    }
+    setSecondsLeft(offerSecondsLeft(offer.expires_at, Date.now()));
+    if (offerExpired(offer.expires_at, Date.now())) {
+      setOffer(null);
+      setMsg("Offer expired (25s) — auto-declined, passed to next rider.");
+    }
+  }, [offer, nowMs]);
+
+  /* Location heartbeat every 15s (must stay <=60s old) while online/job */
+  useEffect(() => {
+    if (!online && !job) return;
+    let stop = false;
+    const beat = async () => {
+      if (isMock) {
+        try {
+          await api.postLocation(5.556, -0.182, 18); // SAMPLE Osu fix
+          if (!stop) { setLastFixAt(Date.now()); setFixError(""); }
+        } catch { /* sample */ }
+        return;
+      }
+      if (!navigator.geolocation) {
+        setFixError("This device/browser has no GPS location."); return;
+      }
+      navigator.geolocation.getCurrentPosition(
+        async (pos) => {
+          try {
+            await api.postLocation(pos.coords.latitude, pos.coords.longitude,
+              pos.coords.accuracy ? Math.round(pos.coords.accuracy) : null);
+            if (!stop) { setLastFixAt(Date.now()); setFixError(""); }
+          } catch (e) { if (!stop) setFixError(errMsg(e)); }
+        },
+        () => { if (!stop) setFixError(
+          "Location permission off / no GPS fix — no offers until location is fresh (≤60s)."); },
+        { enableHighAccuracy: true, timeout: 10000, maximumAge: 5000 },
+      );
+    };
+    beat();
+    const id = setInterval(beat, RIDER_RULES.heartbeatSeconds * 1000);
+    let wake: { release: () => Promise<void> } | null = null;
+    (navigator as unknown as { wakeLock?: { request: (t: string) =>
+      Promise<{ release: () => Promise<void> }> } }).wakeLock
+      ?.request("screen").then((w) => { wake = w; }).catch(() => {});
+    return () => { stop = true; clearInterval(id); wake?.release().catch(() => {}); };
+  }, [online, job]);
+
+  /* Poll while waiting for sender return instruction */
+  useEffect(() => {
+    if (job?.status !== "UNABLE_TO_DELIVER") return;
+    const id = setInterval(() => { loadJob(job.task_id).catch(() => {}); }, 8000);
+    return () => clearInterval(id);
+  }, [job?.status, job?.task_id, loadJob]);
+
+  async function run(fn: () => Promise<void>) {
+    setBusy(true);
+    try { await fn(); } catch (e) { setMsg(errMsg(e)); }
+    finally { setBusy(false); }
   }
-  async function respond(accept: boolean) {
+
+  const toggle = () => run(async () => {
+    const r = await api.setAvailability(!online);
+    setOnline(r.is_online);
+    setMsg(r.is_online
+      ? "Online. Keep this screen on; location posts every 15s, must stay ≤60s old for offers."
+      : "You are offline.");
+    if (!r.is_online) setOffer(null);
+  });
+
+  const respond = (accept: boolean) => run(async () => {
     if (!offer) return;
     try {
       const r = await api.respondToOffer(offer.id, accept);
       setOffer(null);
-      if (accept) setJob(r.task_id);
-      setMsg(accept ? "Job accepted. Head to pickup." : "Offer declined.");
-    } catch (e) { setMsg(e instanceof Error ? e.message : "Offer expired."); setOffer(null); }
-  }
+      if (accept) {
+        localStorage.setItem(TASK_KEY, r.task_id);
+        await loadJob(r.task_id);
+        setMsg("Job accepted. Details revealed below — this view is logged.");
+      } else setMsg("Offer declined — passed to the next rider.");
+    } catch (e) {
+      setOffer(null);
+      setMsg(e instanceof ApiError && e.code === "OFFER_EXPIRED"
+        ? "Offer expired — passed to the next rider." : errMsg(e));
+    }
+  });
+
+  const transition = async (fn: (taskId: string) => Promise<JobResponse>,
+    doneMsg: string) => {
+    if (!job) return;
+    setBusy(true);
+    try {
+      const j = await fn(job.task_id);
+      setJob(j);
+      if (j.status === "ARRIVING_DROPOFF") setArrivedDropoffAt(Date.now());
+      if (isTerminalJob(j.status)) {
+        localStorage.removeItem(TASK_KEY);
+        await loadEarnings();
+      }
+      setMsg(doneMsg);
+    } catch (e) {
+      setMsg(errMsg(e));
+      throw e; // code forms parse attempts/lockout from the error
+    } finally { setBusy(false); }
+  };
+
+  const stale = Boolean(online || job) && locationIsStale(lastFixAt, nowMs);
+  const fixAge = locationAgeSeconds(lastFixAt, nowMs);
+  const capLevel = earnings ? codCapLevel(
+    earnings.cod_cash_outstanding_pesewas, earnings.cod_cash_cap_pesewas,
+    earnings.cod_overdue_pesewas) : "ok";
+  const summary = history ? summariseEarnings(history, new Date(nowMs)) : null;
 
   return (
     <main className="wrap">
       <h1>Rider</h1>
+      {isMock && <div className="warn"><strong>SAMPLE simulation.</strong>{" "}
+        Go online for a 25s offer. Pickup code <strong>2468</strong>, delivery
+        PIN <strong>1357</strong>, COD cash Osu → Labadi. No real SMS/payments.</div>}
+
       <section className="card">
         <div className="row" style={{ justifyContent: "space-between" }}>
-          <div><strong>{online ? "Online — receiving offers" : "Offline"}</strong>
-            <div className="hint">Pilot: keep the app open and screen on. Background tracking comes with the Android app (F7).</div></div>
+          <div>
+            <strong>{online ? "Online — receiving offers" : "Offline"}</strong>
+            <div className="hint">
+              {profile ? `${profile.first_name} ${profile.last_name} · ${profile.status}`
+                : "Rider profile loading…"}
+              {profile && profile.status !== "APPROVED" &&
+                " — dispatch needs APPROVED + active vehicle + fresh location."}
+            </div>
+            <div className="hint">Location every {RIDER_RULES.heartbeatSeconds}s
+              {fixAge != null ? ` · last fix ${fixAge}s ago` : " · no fix yet"}
+              {isMock ? " (SAMPLE)" : ""}. Keep app open, screen on (F7 Android app later).</div>
+          </div>
           <button className={`toggle ${online ? "on" : ""}`} onClick={toggle}
+            disabled={busy || Boolean(job)}
             aria-label={online ? "Go offline" : "Go online"} aria-pressed={online} />
         </div>
+        {stale && <div className="warn" role="alert">
+          <strong>Location stale{fixAge != null ? ` (${fixAge}s)` : ""}.</strong>{" "}
+          Offers need a fix ≤60s old. Check GPS/permission, keep screen on.</div>}
+        {fixError && <p className="err" role="alert">{fixError}</p>}
         {msg && <p className="hint" role="status">{msg}</p>}
       </section>
 
-      {offer && secondsLeft > 0 && (
+      {offer && secondsLeft > 0 && !job && (
         <section className="card" aria-live="assertive">
           <div className="row" style={{ justifyContent: "space-between" }}>
-            <h2>New delivery offer</h2><span className="countdown">{secondsLeft}s</span></div>
+            <h2>New delivery offer</h2><span className="countdown">{secondsLeft}s</span>
+          </div>
+          <p className="hint">Sequential offer, ring {(offer.ring_m / 1000).toFixed(0)} km.
+            Areas/money only — address & phone reveal after accept (logged).</p>
           <table><tbody>
             <tr><td>Pickup</td><td>{offer.pickup_area ?? "—"}
-              {offer.distance_to_pickup_m != null && ` (${(offer.distance_to_pickup_m / 1000).toFixed(1)} km away)`}</td></tr>
+              {offer.distance_to_pickup_m != null &&
+                ` (${(offer.distance_to_pickup_m / 1000).toFixed(1)} km away)`}</td></tr>
             <tr><td>Dropoff</td><td>{offer.dropoff_area ?? "—"}</td></tr>
-            <tr><td>Trip</td><td>{offer.trip_distance_m != null ? `${(offer.trip_distance_m / 1000).toFixed(1)} km` : "—"}</td></tr>
-            <tr><td>You earn</td><td>{offer.rider_earnings_estimate_pesewas != null ? ghs(offer.rider_earnings_estimate_pesewas) : "—"}</td></tr>
-            <tr><td>Collect at door (COD)</td><td>{offer.cod_amount_pesewas ? ghs(offer.cod_amount_pesewas) : "Nothing"}</td></tr>
+            <tr><td>Trip</td><td>{offer.trip_distance_m != null
+              ? `${(offer.trip_distance_m / 1000).toFixed(1)} km` : "—"}</td></tr>
+            <tr><td>You earn</td><td>{offer.rider_earnings_estimate_pesewas != null
+              ? ghs(offer.rider_earnings_estimate_pesewas) : "—"}</td></tr>
+            <tr><td>COD goods at door</td><td>{offer.cod_amount_pesewas
+              ? ghs(offer.cod_amount_pesewas) : "Nothing"}</td></tr>
           </tbody></table>
           <div className="row">
-            <button className="btn" onClick={() => respond(true)}>Accept</button>
-            <button className="btn danger" onClick={() => respond(false)}>Decline</button>
+            <button className="btn" disabled={busy} onClick={() => respond(true)}>Accept</button>
+            <button className="btn danger" disabled={busy} onClick={() => respond(false)}>Decline</button>
           </div>
         </section>
       )}
-      {online && !offer && !job && <p className="hint">Waiting for offers near you…</p>}
+      {online && !offer && !job &&
+        <p className="hint">Waiting for offers (rings 2/4/7 km, 10-min search)…</p>}
 
-      {job && <section className="card"><h2>Current job</h2>
-        <p className="hint">Job flow screens (navigate → arrived → pickup code → depart →
-          PIN at door / unable-to-deliver → return) land in F3 against
-          /deliveries/:taskId/* endpoints. Task: {job}</p>
-        <ol>
-          <li>Navigate to pickup (Google Maps deep link — F3)</li>
-          <li>Arrived → enter sender pickup code</li>
-          <li>Depart → arrived dropoff → recipient PIN</li>
-          <li>Collect COD exactly as shown; remit same day by 22:00</li>
-        </ol>
-        <button className="btn ghost" onClick={() => setJob(null)}>Clear (sample)</button>
-      </section>}
+      {job && <JobFlow job={job} busy={busy} arrivedDropoffAt={arrivedDropoffAt}
+        nowMs={nowMs} transition={transition} run={run}
+        onDone={() => { setJob(null); setArrivedDropoffAt(null); }} />}
 
-      <div className="grid two">
-        <section className="card"><h3>Earnings & COD cash</h3>
-          <p className="hint">F3: today&apos;s earnings, cash held vs GH₵1,000 cap,
-            remittance and payout history (/riders/me/earnings, /riders/me/cod-remittance).</p></section>
-        <section className="card"><h3>Onboarding</h3>
-          <p className="hint">F3: profile, vehicle, Ghana Card + licence photo upload,
-            approval status (/riders/me, /riders/me/vehicles, /riders/me/documents).</p></section>
-      </div>
+      <section className="card">
+        <h2>Earnings & COD cash</h2>
+        {earnings ? <>
+          <div className="grid three">
+            <div><div className="hint">Earnings owed</div>
+              <strong>{ghs(earnings.earnings_owed_pesewas)}</strong>
+              <div className="hint">Fee cash in hand {ghs(earnings.fee_cash_held_pesewas)}</div></div>
+            <div><div className="hint">COD cash to remit</div>
+              <strong>{ghs(earnings.cod_cash_outstanding_pesewas)}</strong>
+              <div className="hint">Cap {ghs(earnings.cod_cash_cap_pesewas)} ·
+                max/order {ghs(earnings.cod_max_per_order_pesewas)}
+                {earnings.cod_on_probation ? " · probation" : ""}</div></div>
+            <div><div className="hint">Completed</div>
+              <strong>{earnings.completed_deliveries}</strong>
+              <div className="hint">Remit same day by 22:00 (4h once cap hit).</div></div>
+          </div>
+          <div className="capbar"><div style={{ width:
+            `${codCapPercent(earnings.cod_cash_outstanding_pesewas, earnings.cod_cash_cap_pesewas)}%` }} /></div>
+          {capLevel === "near" && <div className="warn">Near COD cap — remit soon or cash-COD offers stop.</div>}
+          {capLevel === "at-cap" && <div className="warn" role="alert"><strong>At COD cash cap.</strong> Remit now; new cash-COD work blocked.</div>}
+          {capLevel === "overdue" && <div className="warn" role="alert"><strong>{ghs(earnings.cod_overdue_pesewas)} remittance overdue.</strong> Remit immediately; cash-COD blocked.</div>}
+          <RemitForm outstanding={earnings.cod_cash_outstanding_pesewas}
+            busy={busy} run={run} setMsg={setMsg} onDone={loadEarnings} />
+        </> : <p className="hint">Earnings load once your rider profile exists.</p>}
+        {summary && history ? <>
+          <h3>Today / this week {isMock && "(SAMPLE)"}</h3>
+          <table><tbody>
+            <tr><td>Today</td><td>{ghs(summary.todayPesewas)} · {summary.todayJobs} job(s)</td></tr>
+            <tr><td>This week</td><td>{ghs(summary.weekPesewas)} · {summary.weekJobs} job(s)</td></tr>
+          </tbody></table>
+          <table><thead><tr><th>Job</th><th>When</th><th>Earned</th><th>COD</th></tr></thead>
+            <tbody>{history.slice(0, 8).map((h) => (
+              <tr key={h.taskId}><td>{h.reference}</td>
+                <td>{new Date(h.completedAt).toLocaleString()}</td>
+                <td>{ghs(h.earningsPesewas)}</td><td>{ghs(h.codCollectedPesewas)}</td></tr>
+            ))}</tbody></table>
+        </> : !isMock && <p className="hint">Today/week/per-job history not in backend
+          yet (totals-only endpoint) — flagged, not faked.</p>}
+      </section>
+
+      <Onboarding profile={profile} noProfile={noProfile} vehicles={vehicles}
+        documents={documents} busy={busy} run={run} setMsg={setMsg}
+        refresh={async () => {
+          setProfile(await api.getRiderProfile().catch(() => profile));
+          setNoProfile(false);
+          setVehicles(await api.listVehicles().catch(() => vehicles));
+          setDocuments(await api.listDocuments().catch(() => documents));
+        }} />
     </main>
+  );
+}
+
+type Transition = (fn: (taskId: string) => Promise<JobResponse>,
+  msg: string) => Promise<void>;
+type Run = (fn: () => Promise<void>) => Promise<void>;
+
+function JobFlow(props: {
+  job: JobResponse; busy: boolean; arrivedDropoffAt: number | null;
+  nowMs: number; transition: Transition; run: Run; onDone: () => void;
+}) {
+  const { job, busy } = props;
+  const action = nextRiderAction(job.status);
+  const step = jobStepIndex(job.status);
+  const dest = ["ASSIGNED", "ARRIVING_PICKUP", "RETURNING"].includes(job.status)
+    ? job.sender : job.recipient;
+  const waited = props.arrivedDropoffAt
+    ? Math.floor((props.nowMs - props.arrivedDropoffAt) / 1000) : null;
+  return (
+    <section className="card" aria-live="polite">
+      <div className="row" style={{ justifyContent: "space-between" }}>
+        <h2>Current job {job.reference}</h2>
+        <span className="pill">{job.status.replaceAll("_", " ")}</span>
+      </div>
+      <div className="steps">
+        {JOB_STEPS.map((s, i) => (
+          <span key={s.status} className={`step ${i <= step ? "on" : ""}`}>{s.label}</span>))}
+        {step < 0 && <span className="step on">Unable / return</span>}
+      </div>
+      <p className="hint">{job.package_description} · {job.package_category} ·{" "}
+        {job.package_weight_kg} kg · {job.package_size_band}
+        {job.package_fragile ? " · FRAGILE" : ""}
+        {job.leave_at_door ? ` · Leave at door: ${job.leave_at_door_instruction ?? ""}` : ""}</p>
+      <div className="grid two">
+        <PartyCard title="Pickup — sender" party={job.sender} />
+        <PartyCard title="Dropoff — recipient" party={job.recipient} />
+      </div>
+      <p className="hint">Phones revealed after assignment only; every job view
+        is logged (D7). Do not share them.</p>
+      <div className="row">
+        <a className="btn" target="_blank" rel="noreferrer"
+          href={googleMapsDirectionsUrl(dest)}>Navigate — Google Maps</a>
+        <a className="btn ghost" target="_blank" rel="noreferrer"
+          href={osmDirectionsUrl(dest)}>OpenStreetMap directions</a>
+      </div>
+      <table><tbody>
+        <tr><td>Delivery fee</td><td>{ghs(job.delivery_fee_pesewas)}</td></tr>
+        <tr><td>COD goods</td><td>{ghs(job.cod_amount_pesewas)}</td></tr>
+        <tr><td>COD cash fee</td><td>{ghs(job.cod_fee_pesewas)}</td></tr>
+        <tr className="total"><td>Collect at door ({job.payment_method.replaceAll("_", " ")})</td>
+          <td>{job.total_collectable_pesewas ? ghs(job.total_collectable_pesewas) : "Nothing"}</td></tr>
+      </tbody></table>
+
+      {action === "arrive-pickup" && (
+        <button className="btn block" disabled={busy} onClick={() =>
+          props.transition((id) => api.arrivePickup(id),
+            "Arriving at pickup. Ask sender for pickup code.")}>Arriving pickup</button>)}
+      {action === "confirm-pickup" && (
+        <CodeForm label="Sender pickup code (4 digits)" busy={busy}
+          hint={isMock ? "SAMPLE pickup code: 2468" : undefined}
+          onSubmit={(code) => props.transition(
+            (id) => api.confirmPickup(id, code), "Pickup confirmed. Depart when ready.")} />)}
+      {action === "depart" && (
+        <button className="btn block" disabled={busy} onClick={() =>
+          props.transition((id) => api.depart(id), "En route to dropoff.")}>
+          Depart — en route</button>)}
+      {action === "arrive-dropoff" && (
+        <button className="btn block" disabled={busy} onClick={() =>
+          props.transition((id) => api.arriveDropoff(id),
+            "Arriving dropoff. Recipient told to have PIN ready.")}>Arriving dropoff</button>)}
+      {action === "complete" && (
+        <CompleteForm job={job} busy={busy} waited={waited}
+          run={props.run} transition={props.transition} />)}
+      {action === "wait-return-instruction" && (
+        <div className="warn">Unable to deliver recorded. Waiting for sender to
+          instruct return (only sender/system can start it). Keep package safe;
+          this screen refreshes automatically.</div>)}
+      {action === "return-complete" && <>
+        <p>Return package to sender, then enter sender pickup code.</p>
+        <CodeForm label="Return code — sender pickup code" busy={busy}
+          hint={isMock ? "SAMPLE pickup code: 2468" : undefined}
+          onSubmit={(code) => props.transition(
+            (id) => api.returnComplete(id, code), "Return complete. Thank you.")} />
+      </>}
+      {isTerminalJob(job.status) && (
+        <div className="ok">
+          <strong>{job.status === "DELIVERED" ? "Delivered" : "Returned"}</strong>
+          {job.proof_type ? ` · proof ${job.proof_type.replaceAll("_", " ")}` : ""}
+          {job.proof_type === "WITHOUT_PIN" && " — flagged for ops review."}
+          {job.status === "DELIVERED" && job.cod_amount_pesewas > 0 &&
+            ` Remit ${ghs(job.cod_amount_pesewas)} COD goods cash by 22:00 today.`}
+          <div className="row" style={{ marginTop: ".6rem" }}>
+            <button className="btn" onClick={props.onDone}>Back to offers</button>
+          </div>
+        </div>)}
+    </section>
+  );
+}
+
+function PartyCard({ title, party }: { title: string; party: JobResponse["sender"] }) {
+  return (
+    <section className="card" style={{ margin: 0 }}>
+      <h3>{title}</h3>
+      <p><strong>{party.name}</strong><br />
+        {party.address_text}, {party.area}, {party.city}
+        {party.landmark ? <><br />Landmark: {party.landmark}</> : null}
+        {party.ghana_post_gps ? <><br />GhanaPost GPS: {party.ghana_post_gps}</> : null}</p>
+      <a className="btn ghost" href={`tel:${party.phone_e164}`}>Call {party.phone_e164}</a>
+    </section>
+  );
+}
+
+function CodeForm({ label, hint, busy, onSubmit }: {
+  label: string; hint?: string; busy: boolean;
+  onSubmit: (code: string) => Promise<void>;
+}) {
+  const [code, setCode] = useState("");
+  const [error, setError] = useState("");
+  const [attempts, setAttempts] =
+    useState<ReturnType<typeof parseCodeAttempt> | null>(null);
+  return (
+    <form onSubmit={async (e) => {
+      e.preventDefault();
+      if (!isFourDigitCode(code)) { setError("Enter the 4-digit code."); return; }
+      setError("");
+      try { await onSubmit(code.trim()); }
+      catch (err) {
+        setAttempts(parseCodeAttempt(
+          err instanceof ApiError ? err.code : null, errMsg(err)));
+        setError(errMsg(err));
+      }
+    }}>
+      <label>{label}
+        <input inputMode="numeric" maxLength={4} value={code}
+          disabled={attempts?.locked}
+          onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))} /></label>
+      {hint && <p className="hint">{hint}</p>}
+      {attempts && !attempts.locked && attempts.attemptsLeft != null &&
+        <p className="err">{attempts.attemptsLeft} attempt(s) left before lockout.</p>}
+      {attempts?.locked && <div className="warn" role="alert">
+        <strong>Code locked</strong> after {RIDER_RULES.codeMaxAttempts} wrong
+        attempts. Contact support/ops to unlock.</div>}
+      {error && !attempts?.locked && <p className="err" role="alert">{error}</p>}
+      <button className="btn block" disabled={busy || attempts?.locked}>Verify code</button>
+    </form>
+  );
+}
+
+function CompleteForm(props: {
+  job: JobResponse; busy: boolean; waited: number | null;
+  run: Run; transition: Transition;
+}) {
+  const { job, busy } = props;
+  const [pin, setPin] = useState("");
+  const [withoutPin, setWithoutPin] = useState(false);
+  const [reason, setReason] = useState("");
+  const [photoKey, setPhotoKey] = useState<string | null>(null);
+  const [photoName, setPhotoName] = useState("");
+  const [collected, setCollected] =
+    useState((job.total_collectable_pesewas / 100).toFixed(2));
+  const [method, setMethod] = useState<"CASH" | "MOMO">(
+    job.payment_method === "COD_MOMO" ? "MOMO" : "CASH");
+  const [reference, setReference] = useState("");
+  const [error, setError] = useState("");
+  const [attempts, setAttempts] =
+    useState<ReturnType<typeof parseCodeAttempt> | null>(null);
+  const [unableReason, setUnableReason] = useState("");
+  const [contactAttempts, setContactAttempts] = useState(1);
+  const isCod = job.payment_method.startsWith("COD")
+    && job.total_collectable_pesewas > 0;
+  const waitLeft = props.waited == null ? null
+    : Math.max(0, RIDER_RULES.waitFreeMinutes * 60 - props.waited);
+
+  const submit = () => props.run(async () => {
+    setError("");
+    if (!withoutPin && !isFourDigitCode(pin)) {
+      setError("Enter recipient 4-digit PIN."); return;
+    }
+    if (withoutPin) {
+      const v = validateWithoutPin({ reason, proofPhotoKey: photoKey });
+      if (v) { setError(v); return; }
+    }
+    const collectedPesewas = isCod ? pesewasFromGhs(collected) : null;
+    if (isCod && collectedPesewas !== job.total_collectable_pesewas) {
+      setError(`Collect exactly ${ghs(job.total_collectable_pesewas)} — backend rejects other amounts.`);
+      return;
+    }
+    try {
+      await props.transition((id) => api.completeDelivery(id, {
+        pin: withoutPin ? null : pin.trim(),
+        without_pin_reason: withoutPin ? reason.trim() : null,
+        proof_photo_key: withoutPin ? photoKey : null,
+        cod_collected_pesewas: collectedPesewas,
+        cod_collection_method: isCod ? method : null,
+        cod_reference: reference.trim() || null,
+      }), withoutPin ? "Delivered WITHOUT PIN — flagged for review."
+        : "Delivered. PIN confirmed.");
+    } catch (err) {
+      setAttempts(parseCodeAttempt(
+        err instanceof ApiError ? err.code : null, errMsg(err)));
+      setError(errMsg(err));
+      throw err;
+    }
+  });
+
+  return (
+    <div>
+      {isCod && <>
+        <h3>Collect at the door</h3>
+        <p>Collect exactly <strong>{ghs(job.total_collectable_pesewas)}</strong>{" "}
+          ({ghs(job.cod_amount_pesewas)} goods + {ghs(job.delivery_fee_pesewas)} fee
+          {job.cod_fee_pesewas ? ` + ${ghs(job.cod_fee_pesewas)} COD fee` : ""})
+          before completing. Cash COD ≤ GH₵500/order; remit goods cash by 22:00.</p>
+        <label>Amount collected (GH₵)<input inputMode="decimal" value={collected}
+          onChange={(e) => setCollected(e.target.value)} /></label>
+        <label>Method<select value={method}
+          onChange={(e) => setMethod(e.target.value as "CASH" | "MOMO")}>
+          <option value="CASH">Cash</option><option value="MOMO">MoMo</option>
+        </select></label>
+        {method === "MOMO" && <label>MoMo reference<input value={reference}
+          onChange={(e) => setReference(e.target.value)} /></label>}
+      </>}
+      <label className="check">
+        <input type="checkbox" checked={withoutPin}
+          onChange={(e) => setWithoutPin(e.target.checked)} />
+        <span>No PIN — exception only: photo + reason, flagged for review</span>
+      </label>
+      {!withoutPin ? <>
+        <label>Recipient delivery PIN<input inputMode="numeric" maxLength={4}
+          value={pin} disabled={attempts?.locked}
+          onChange={(e) => setPin(e.target.value.replace(/\D/g, ""))} /></label>
+        {isMock && <p className="hint">SAMPLE delivery PIN: 1357</p>}
+      </> : <>
+        <label>Reason for no PIN<textarea value={reason}
+          onChange={(e) => setReason(e.target.value)}
+          placeholder="e.g. Recipient phone dead; ID checked at door" /></label>
+        <label>Proof photo<input type="file" accept="image/*"
+          capture="environment" onChange={async (e) => {
+            const f = e.target.files?.[0];
+            if (!f) return;
+            setPhotoName(f.name); setError("");
+            try { setPhotoKey(await api.uploadProofPhoto(f.name)); }
+            catch (err) { setPhotoKey(null); setError(errMsg(err)); }
+          }} /></label>
+        {photoKey && <p className="hint">Photo ready{isMock ? " (SAMPLE key)" : ""}: {photoName}</p>}
+        {!isMock && <label>Storage key (ops upload — upload endpoint not built yet)
+          <input value={photoKey ?? ""} placeholder="proof/…"
+            onChange={(e) => setPhotoKey(e.target.value.trim() || null)} /></label>}
+        <div className="warn">Flagged WITHOUT_PIN and reviewed by ops. Never skip PIN casually.</div>
+      </>}
+      {attempts && !attempts.locked && attempts.attemptsLeft != null &&
+        <p className="err">{attempts.attemptsLeft} PIN attempt(s) left before lockout.</p>}
+      {attempts?.locked && <div className="warn" role="alert">
+        <strong>PIN locked</strong> after {RIDER_RULES.codeMaxAttempts} attempts.
+        Contact support/ops, or use flagged without-PIN only if genuine.</div>}
+      {error && <p className="err" role="alert">{error}</p>}
+      <button className="btn block" disabled={busy || (attempts?.locked && !withoutPin)}
+        onClick={submit}>
+        {withoutPin ? "Complete without PIN (flagged)" : "Verify PIN & complete"}</button>
+
+      <hr /><h3>Unable to deliver</h3>
+      <p className="hint">Wait {RIDER_RULES.waitFreeMinutes} min + log contact attempt.
+        {waitLeft != null && waitLeft > 0
+          ? ` Timer ${Math.floor(waitLeft / 60)}:${String(waitLeft % 60).padStart(2, "0")} left.`
+          : " Wait complete."}
+        {isMock ? " SAMPLE wait fast-forwarded." : ""}</p>
+      <label>Reason<textarea value={unableReason}
+        onChange={(e) => setUnableReason(e.target.value)}
+        placeholder="e.g. Recipient not answering, gate locked" /></label>
+      <label>Contact attempts<input type="number" min={0} max={50}
+        value={contactAttempts}
+        onChange={(e) => setContactAttempts(Number(e.target.value))} /></label>
+      <button className="btn danger block" disabled={busy} onClick={() => {
+        const v = validateUnableToDeliver({
+          reason: unableReason, contactAttempts,
+          waitedSeconds: isMock ? RIDER_RULES.waitFreeMinutes * 60 : props.waited,
+        });
+        if (v) { setError(v); return; }
+        props.transition((id) => api.unableToDeliver(
+          id, unableReason.trim(), contactAttempts),
+          "Unable recorded. Sender asked: return / leave-at-door / redeliver.");
+      }}>Unable to deliver</button>
+    </div>
+  );
+}
+
+function RemitForm({ outstanding, busy, run, setMsg, onDone }: {
+  outstanding: number; busy: boolean; run: Run;
+  setMsg: (m: string) => void; onDone: () => Promise<void>;
+}) {
+  const [amount, setAmount] = useState("");
+  const [method, setMethod] = useState<"MOMO" | "CASH">("MOMO");
+  const [reference, setReference] = useState("");
+  if (outstanding <= 0) return <p className="hint">No COD cash outstanding.</p>;
+  return (
+    <form onSubmit={(e) => {
+      e.preventDefault();
+      const pesewas = pesewasFromGhs(amount);
+      if (!pesewas) { setMsg("Enter a remittance amount."); return; }
+      run(async () => {
+        const r = await api.recordRemittance(pesewas, method,
+          reference.trim() || null);
+        setMsg(`Remittance recorded. Outstanding ${ghs(r.outstanding_after_pesewas)}.`);
+        setAmount(""); setReference("");
+        await onDone();
+      });
+    }}>
+      <h3>Record COD remittance</h3>
+      <div className="grid three">
+        <label>Amount (GH₵)<input inputMode="decimal" value={amount}
+          placeholder={(outstanding / 100).toFixed(2)}
+          onChange={(e) => setAmount(e.target.value)} /></label>
+        <label>Method<select value={method}
+          onChange={(e) => setMethod(e.target.value as "MOMO" | "CASH")}>
+          <option value="MOMO">MoMo</option><option value="CASH">Cash to ops</option>
+        </select></label>
+        <label>Reference<input value={reference}
+          onChange={(e) => setReference(e.target.value)} /></label>
+      </div>
+      <button className="btn" disabled={busy}>Record remittance</button>
+      <span className="hint"> Same day by 22:00; 4h once cap hit.</span>
+    </form>
+  );
+}
+
+function Onboarding(props: {
+  profile: RiderProfileResponse | null; noProfile: boolean;
+  vehicles: RiderVehicleResponse[]; documents: RiderDocumentResponse[];
+  busy: boolean; run: Run; setMsg: (m: string) => void;
+  refresh: () => Promise<void>;
+}) {
+  const [form, setForm] = useState({ first_name: "", last_name: "",
+    date_of_birth: "", emergency_contact_name: "", emergency_contact_phone: "" });
+  const [vehicle, setVehicle] = useState({
+    vehicle_type: "MOTORCYCLE" as RiderVehicleResponse["vehicle_type"],
+    make: "", model: "", colour: "", registration_number: "" });
+  const [docType, setDocType] = useState<RiderDocumentType>("GOVERNMENT_ID");
+  const [docKey, setDocKey] = useState("");
+  const [docName, setDocName] = useState("");
+  const set = (k: string, v: string) => setForm((f) => ({ ...f, [k]: v }));
+  return (
+    <section className="card">
+      <h2>Onboarding & status</h2>
+      {props.profile ? (
+        <p>Status <span className="pill">{props.profile.status}</span>
+          {props.profile.rejection_reason && <> {props.profile.rejection_reason}</>}
+          <span className="hint"> Dispatch: APPROVED + active vehicle + fresh
+            location + COD within cap.</span></p>
+      ) : props.noProfile ? (
+        <form onSubmit={(e) => {
+          e.preventDefault();
+          props.run(async () => {
+            await api.applyAsRider(form);
+            props.setMsg("Application submitted — PENDING ops approval.");
+            await props.refresh();
+          });
+        }}>
+          <p className="hint">Apply to ride (18+), then vehicle + documents.</p>
+          <div className="grid two">
+            <label>First name<input required value={form.first_name}
+              onChange={(e) => set("first_name", e.target.value)} /></label>
+            <label>Last name<input required value={form.last_name}
+              onChange={(e) => set("last_name", e.target.value)} /></label>
+            <label>Date of birth<input required type="date" value={form.date_of_birth}
+              onChange={(e) => set("date_of_birth", e.target.value)} /></label>
+            <label>Emergency contact<input required value={form.emergency_contact_name}
+              onChange={(e) => set("emergency_contact_name", e.target.value)} /></label>
+            <label>Emergency phone<input required value={form.emergency_contact_phone}
+              onChange={(e) => set("emergency_contact_phone", e.target.value)} /></label>
+          </div>
+          <button className="btn" disabled={props.busy}>Submit application</button>
+        </form>
+      ) : <p className="hint">Loading profile… sign in first if this persists.</p>}
+
+      <h3>Vehicle</h3>
+      {props.vehicles.length ? (
+        <table><tbody>{props.vehicles.map((v) => (
+          <tr key={v.id}><td>{v.vehicle_type} {v.make} {v.model} ({v.colour})</td>
+            <td>{v.registration_number}{v.is_active ? "" : " · inactive"}</td></tr>
+        ))}</tbody></table>
+      ) : <p className="hint">No vehicle — dispatch requires an active vehicle.</p>}
+      <form onSubmit={(e) => {
+        e.preventDefault();
+        props.run(async () => {
+          await api.addVehicle(vehicle);
+          props.setMsg("Vehicle added."); await props.refresh();
+        });
+      }}>
+        <div className="grid two">
+          <label>Type<select value={vehicle.vehicle_type} onChange={(e) =>
+            setVehicle((v) => ({ ...v,
+              vehicle_type: e.target.value as typeof v.vehicle_type }))}>
+            <option>MOTORCYCLE</option><option>CAR</option>
+            <option>VAN</option><option>BICYCLE</option></select></label>
+          <label>Make<input required value={vehicle.make} onChange={(e) =>
+            setVehicle((v) => ({ ...v, make: e.target.value }))} /></label>
+          <label>Model<input required value={vehicle.model} onChange={(e) =>
+            setVehicle((v) => ({ ...v, model: e.target.value }))} /></label>
+          <label>Colour<input required value={vehicle.colour} onChange={(e) =>
+            setVehicle((v) => ({ ...v, colour: e.target.value }))} /></label>
+          <label>Registration<input required value={vehicle.registration_number}
+            onChange={(e) => setVehicle((v) => ({ ...v,
+              registration_number: e.target.value }))} /></label>
+        </div>
+        <button className="btn ghost" disabled={props.busy}>Add vehicle</button>
+      </form>
+
+      <h3>Documents</h3>
+      {props.documents.length ? (
+        <table><tbody>{props.documents.map((d) => (
+          <tr key={d.id}><td>{d.document_type.replaceAll("_", " ")} · {d.original_filename}</td>
+            <td>{d.status}{d.review_note ? ` — ${d.review_note}` : ""}</td></tr>
+        ))}</tbody></table>
+      ) : <p className="hint">No documents. Ghana Card + licence for approval.</p>}
+      <form onSubmit={(e) => {
+        e.preventDefault();
+        props.run(async () => {
+          const key = docKey.trim()
+            || await api.uploadProofPhoto(docName || "document.jpg");
+          await api.submitDocument({
+            document_type: docType, storage_key: key,
+            original_filename: docName || "document.jpg",
+            mime_type: "image/jpeg", expires_on: null });
+          props.setMsg("Document submitted for review.");
+          await props.refresh();
+        });
+      }}>
+        <div className="grid two">
+          <label>Type<select value={docType}
+            onChange={(e) => setDocType(e.target.value as RiderDocumentType)}>
+            <option value="GOVERNMENT_ID">Ghana Card</option>
+            <option value="DRIVERS_LICENCE">Driver's licence</option>
+            <option value="VEHICLE_REGISTRATION">Vehicle registration</option>
+            <option value="VEHICLE_INSURANCE">Vehicle insurance</option>
+            <option value="PROFILE_PHOTO">Profile photo</option>
+          </select></label>
+          <label>Photo / PDF<input type="file" accept="image/*,application/pdf"
+            onChange={(e) => setDocName(e.target.files?.[0]?.name ?? "")} /></label>
+        </div>
+        {!isMock && <label>Storage key (ops upload — endpoint not built yet)
+          <input value={docKey} placeholder="riders/…"
+            onChange={(e) => setDocKey(e.target.value)} /></label>}
+        {isMock && <p className="hint">SAMPLE storage key assigned in mock mode.</p>}
+        <button className="btn ghost" disabled={props.busy}>Submit document</button>
+      </form>
+    </section>
   );
 }
