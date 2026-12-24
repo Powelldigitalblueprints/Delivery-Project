@@ -1,11 +1,16 @@
+import { Suspense, lazy } from "react";
 import { Link, Navigate, Route, Routes } from "react-router-dom";
 import Layout from "./components/Layout";
 import AdminPage from "./pages/AdminPage";
 import AuthPage from "./pages/AuthPage";
-import BookPage from "./pages/BookPage";
+// Booking + tracking carry the lazy Leaflet map chunk; keep them out of
+// the initial bundle so the home/auth shell stays lean (F2).
+const BookPage = lazy(() => import("./pages/BookPage"));
+const TrackingPage = lazy(() => import("./pages/TrackingPage"));
+const SenderTrackingPage = lazy(() =>
+  import("./pages/TrackingPage").then((m) => ({ default: m.SenderTrackingPage })));
 import OrdersPage from "./pages/OrdersPage";
 import RiderPage from "./pages/RiderPage";
-import TrackingPage from "./pages/TrackingPage";
 
 function HomePage() {
   return (
@@ -35,10 +40,17 @@ export default function App() {
     <Routes>
       <Route element={<Layout />}>
         <Route index element={<HomePage />} />
-        <Route path="/book" element={<BookPage />} />
+        <Route path="/book" element={
+          <Suspense fallback={<main className="wrap"><p className="hint">Loading booking…</p></main>}>
+            <BookPage /></Suspense>} />
         <Route path="/auth" element={<AuthPage />} />
         <Route path="/orders" element={<OrdersPage />} />
-        <Route path="/t/:token" element={<TrackingPage />} />
+        <Route path="/orders/:orderId/track" element={
+          <Suspense fallback={<main className="wrap"><p className="hint">Loading tracking…</p></main>}>
+            <SenderTrackingPage /></Suspense>} />
+        <Route path="/t/:token" element={
+          <Suspense fallback={<main className="wrap"><p className="hint">Loading tracking…</p></main>}>
+            <TrackingPage /></Suspense>} />
         <Route path="/rider" element={<RiderPage />} />
         <Route path="/admin" element={<AdminPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />

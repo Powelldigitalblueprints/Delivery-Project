@@ -70,6 +70,8 @@ export function createLiveApi(baseUrl: string): YenkoPaApi {
       post("/courier/orders", { quote_id: quoteId }, { "Idempotency-Key": idempotencyKey }),
     listOrders: () => call("/courier/orders"),
     getTracking: (token) => call(`/track/${encodeURIComponent(token)}`),
+    getSenderTracking: (orderId) =>
+      call(`/courier/orders/${encodeURIComponent(orderId)}/tracking`),
     setAvailability: (isOnline) =>
       call("/riders/me/availability", { method: "PUT", body: JSON.stringify({ is_online: isOnline }) }),
     listOffers: () => call("/riders/me/offers"),

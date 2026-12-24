@@ -4,11 +4,12 @@
  * Sample OTP is 123456. State lives in memory only and resets on reload.
  * Quote math is the real formula (lib/pricing), so numbers behave honestly.
  */
-import { quoteBreakdown } from "../lib/pricing";
+import { quoteBreakdown, type LatLng } from "../lib/pricing";
+import { mockRiderAt } from "../lib/mockRider";
 import { ApiError } from "./client";
 import type {
   CourierOrderResponse, CourierQuoteCreate, CourierQuoteResponse,
-  OfferResponse, RecipientTrackingResponse, YenkoPaApi,
+  OfferResponse, RecipientTrackingResponse, SenderTrackingResponse, YenkoPaApi,
 } from "./types";
 
 export const MOCK_OTP = "123456";
@@ -25,6 +26,53 @@ export function createMockApi(): YenkoPaApi {
   const orders: CourierOrderResponse[] = [];
   let online = false;
   let offer: OfferResponse | null = null;
+  // F2 SAMPLE live tracking: simulated rider per tracking token/order.
+  // Default sample route Osu -> Labadi; confirmed orders use their own pins.
+  interface SimTrip { pickup: LatLng; dropoff: LatLng; startedAt: number }
+  const simTrips = new Map<string, SimTrip>();
+  const SAMPLE_PICKUP: LatLng = { latitude: 5.556, longitude: -0.182 }; // Osu
+  const SAMPLE_DROPOFF: LatLng = { latitude: 5.564, longitude: -0.143 }; // Labadi
+  const simTrip = (key: string): SimTrip => {
+    let trip = simTrips.get(key);
+    if (!trip) {
+      trip = { pickup: SAMPLE_PICKUP, dropoff: SAMPLE_DROPOFF, startedAt: Date.now() };
+      simTrips.set(key, trip);
+    }
+    return trip;
+  };
+  const simTracking = (key: string): RecipientTrackingResponse => {
+    const trip = simTrip(key);
+    const now = Date.now();
+    const rider = mockRiderAt(now - trip.startedAt, trip);
+    const timeline = [
+      { status: "SEARCHING", at: new Date(trip.startedAt - 12 * 60e3).toISOString() },
+      { status: "ASSIGNED", at: new Date(trip.startedAt - 9 * 60e3).toISOString() },
+      { status: "PICKED_UP", at: new Date(trip.startedAt - 2 * 60e3).toISOString() },
+      { status: "EN_ROUTE", at: new Date(trip.startedAt).toISOString() },
+    ];
+    if (rider.status === "ARRIVING_DROPOFF" || rider.status === "DELIVERED")
+      timeline.push({ status: "ARRIVING_DROPOFF",
+        at: new Date(now - 20e3).toISOString() });
+    if (rider.status === "DELIVERED")
+      timeline.push({ status: "DELIVERED", at: new Date(now - 5e3).toISOString() });
+    return {
+      reference: orders[0]?.reference ?? "YKP-SAMPLE", status: rider.status,
+      is_terminal: rider.isTerminal, dropoff_area: "Labadi", dropoff_city: "Accra",
+      rider: { first_name: "Kwame", vehicle_type: "Motorcycle",
+        vehicle_colour: "Red", vehicle_registration: "GR-1234-26" },
+      position: { latitude: rider.position.latitude,
+        longitude: rider.position.longitude, accuracy_m: 18,
+        recorded_at: new Date(now - 2e3).toISOString(),
+        age_seconds: 2, is_stale: false },
+      eta_minutes: rider.etaMinutes, eta_target: "DROPOFF",
+      timeline,
+      delivered_at: rider.isTerminal ? new Date(now - 5e3).toISOString() : null,
+      updated_at: new Date(now).toISOString(),
+      // Sample coordinates so the F2 map can draw pickup/dropoff pins.
+      // The live backend does not send these yet (see api/types.ts gap).
+      pickup: trip.pickup, dropoff: trip.dropoff,
+    };
+  };
 
   const sampleOrder = (over: Partial<CourierOrderResponse>): CourierOrderResponse => ({
     id: uuid(), reference: `YKP-${Math.random().toString(36).slice(2, 8).toUpperCase()}`,
@@ -111,6 +159,14 @@ export function createMockApi(): YenkoPaApi {
         tracking_token: token, tracking_url: `/t/${token}`,
       });
       orders.unshift(order);
+      simTrips.set(token, {
+        pickup: { latitude: entry.payload.pickup.latitude,
+          longitude: entry.payload.pickup.longitude },
+        dropoff: { latitude: entry.payload.dropoff.latitude,
+          longitude: entry.payload.dropoff.longitude },
+        startedAt: Date.now(),
+      });
+      simTrips.set(order.id, simTrips.get(token)!);
       return order;
     },
     async listOrders() { await delay(200); return [...orders]; },
@@ -118,22 +174,17 @@ export function createMockApi(): YenkoPaApi {
       await delay(250);
       if (!token || token === "expired")
         throw new ApiError(404, "This tracking link has expired or is not valid.");
-      const now = Date.now();
+      return simTracking(token);
+    },
+    async getSenderTracking(orderId): Promise<SenderTrackingResponse> {
+      await delay(250);
+      const order = orders.find((o) => o.id === orderId) ?? orders[0];
       return {
-        reference: orders[0]?.reference ?? "YKP-SAMPLE", status: "EN_ROUTE",
-        is_terminal: false, dropoff_area: "Labadi", dropoff_city: "Accra",
-        rider: { first_name: "Kwame", vehicle_type: "Motorcycle",
-          vehicle_colour: "Red", vehicle_registration: "GR-1234-26" },
-        position: { latitude: 5.57, longitude: -0.16, accuracy_m: 18,
-          recorded_at: new Date(now - 40e3).toISOString(), age_seconds: 40, is_stale: false },
-        eta_minutes: 14, eta_target: "DROPOFF",
-        timeline: [
-          { status: "SEARCHING", at: new Date(now - 32 * 60e3).toISOString() },
-          { status: "ASSIGNED", at: new Date(now - 28 * 60e3).toISOString() },
-          { status: "PICKED_UP", at: new Date(now - 18 * 60e3).toISOString() },
-          { status: "EN_ROUTE", at: new Date(now - 17 * 60e3).toISOString() },
-        ],
-        delivered_at: null, updated_at: new Date(now).toISOString(),
+        ...simTracking(orderId),
+        order_id: order?.id ?? orderId,
+        task_id: order?.delivery_task_id ?? "sample-task",
+        pickup_area: "Osu", pickup_city: "Accra",
+        proof_type: null, share_link_expires_at: null,
       };
     },
     async setAvailability(isOnline) {

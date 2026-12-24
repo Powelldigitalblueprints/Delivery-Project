@@ -40,8 +40,11 @@ export default function OrdersPage() {
             <tr><td>Collect at door</td><td>{ghs(o.total_collectable_pesewas)}</td></tr>
             <tr><td>Booked</td><td>{new Date(o.created_at).toLocaleString()}</td></tr>
           </tbody></table>
-          <p className="hint">Live sender tracking and reorder arrive in F2. The recipient
-            tracks via the SMS link; their PIN is never shown again here.</p>
+          <p className="hint">The recipient tracks via the SMS link; their PIN
+            is never shown again here.</p>
+          {!["DELIVERED", "RETURNED", "EXPIRED_NO_RIDER"].includes(o.status) &&
+            !o.status.startsWith("CANCELLED") && (
+            <p><Link className="btn" to={`/orders/${o.id}/track`}>Track live</Link></p>)}
         </article>
       ))}
     </main>

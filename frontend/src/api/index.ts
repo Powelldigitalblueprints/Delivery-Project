@@ -12,5 +12,7 @@ const baseUrl = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000/api/
 
 export const api: YenkoPaApi = useMocks ? createMockApi() : createLiveApi(baseUrl);
 export const API_MODE = api.mode;
+/** REST base (includes /api/v1); tracking WebSocket URL derives from it. */
+export const API_BASE_URL = baseUrl;
 export { ApiError, getAccessToken, setAccessToken } from "./client";
 export type * from "./types";

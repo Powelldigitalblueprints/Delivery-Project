@@ -4,6 +4,9 @@ import { api, type CourierOrderResponse, type CourierQuoteCreate, type CourierQu
 import { checkZone, PILOT_ZONE_NAME, PRESET_PLACES } from "../lib/geofence";
 import { ghs, pesewasFromGhs, quoteBreakdown, type PaymentMethod } from "../lib/pricing";
 import { normalizeGhanaPhone, validateBooking, type BookingDraft } from "../lib/validation";
+import PinDropPanel from "../components/PinDropPanel";
+import type { PinId } from "../components/map/MapView";
+import type { LatLng } from "../lib/geo";
 
 const STEPS = ["Pickup", "Dropoff", "Package", "Quote & pay", "Confirmed"];
 const initial: BookingDraft = {
@@ -27,6 +30,7 @@ export default function BookPage() {
   const [quote, setQuote] = useState<CourierQuoteResponse | null>(null);
   const [order, setOrder] = useState<CourierOrderResponse | null>(null);
   const [busy, setBusy] = useState(false);
+  const [activePin, setActivePin] = useState<PinId>("pickup");
   const [fatal, setFatal] = useState("");
   const set = <K extends keyof BookingDraft>(k: K, v: BookingDraft[K]) => {
     setD((p) => ({ ...p, [k]: v })); setQuote(null);
@@ -84,14 +88,18 @@ export default function BookPage() {
     } catch (e) { setFatal(e instanceof Error ? e.message : "Could not confirm."); }
     finally { setBusy(false); }
   }
-  function useMyLocation(which: "pickup" | "dropoff") {
-    if (!navigator.geolocation) { setFatal("Location is not available on this device."); return; }
-    navigator.geolocation.getCurrentPosition(
-      (pos) => which === "pickup"
-        ? (set("pickupLat", pos.coords.latitude), set("pickupLng", pos.coords.longitude))
-        : (set("dropoffLat", pos.coords.latitude), set("dropoffLng", pos.coords.longitude)),
-      () => setFatal("Could not get your location. Pick an area instead."),
-      { timeout: 8000 });
+  function onPinChange(pin: PinId, pos: LatLng) {
+    if (pin === "pickup") { set("pickupLat", pos.latitude); set("pickupLng", pos.longitude); }
+    else { set("dropoffLat", pos.latitude); set("dropoffLng", pos.longitude); }
+  }
+  function onActivePinChange(pin: PinId) {
+    setActivePin(pin);
+    if (step <= 1) setStep(pin === "pickup" ? 0 : 1);
+  }
+  function goStep(next: number) {
+    setStep(next);
+    if (next === 0) setActivePin("pickup");
+    if (next === 1) setActivePin("dropoff");
   }
   const placeSelect = (which: "pickup" | "dropoff") => (
     <select aria-label={`${which} area`} value={which === "pickup" ? d.pickupArea : d.dropoffArea}
@@ -135,15 +143,26 @@ export default function BookPage() {
           {!zone.dropoffInZone && "dropoff "}looks outside {PILOT_ZONE_NAME}.
           We may not find a rider yet — you can still request, or join the waitlist via support.</div>)}
 
+      {(step <= 1 || step === 3) && (
+        <PinDropPanel
+          pickup={{ latitude: d.pickupLat, longitude: d.pickupLng }}
+          dropoff={{ latitude: d.dropoffLat, longitude: d.dropoffLng }}
+          activePin={step === 3 ? null : activePin}
+          onActivePinChange={onActivePinChange}
+          onPinChange={onPinChange}
+          distanceM={estimate.distanceM}
+          deliveryFeePesewas={estimate.deliveryFeePesewas}
+          etaMinMinutes={estimate.etaMinMinutes}
+          etaMaxMinutes={estimate.etaMaxMinutes} />
+      )}
+
       {step === 0 && <section className="card"><h2>Pickup</h2>
         <label>Your name</label><input value={d.senderName} onChange={(e) => set("senderName", e.target.value)} autoComplete="name" />{err("senderName")}
         <label>Your phone (MoMo number)</label><input value={d.senderPhone} onChange={(e) => set("senderPhone", e.target.value)} inputMode="tel" placeholder="024 000 0000" />{err("senderPhone")}
         <label>Pickup area</label>{placeSelect("pickup")}
         <label>Pickup address</label><input value={d.pickupAddress} onChange={(e) => set("pickupAddress", e.target.value)} placeholder="House / shop / office" />{err("pickupAddress")}
         <label>Nearby landmark</label><input value={d.pickupLandmark} onChange={(e) => set("pickupLandmark", e.target.value)} placeholder="e.g. Opposite the filling station" />{err("pickupLandmark")}
-        <p className="hint">Pin: {d.pickupLat.toFixed(4)}, {d.pickupLng.toFixed(4)} (map pin-drop arrives in F2)</p>
-        <div className="row"><button className="btn ghost" onClick={() => useMyLocation("pickup")}>Use my location</button>
-          <button className="btn" onClick={() => setStep(1)}>Continue</button></div></section>}
+        <div className="row"><button className="btn" onClick={() => goStep(1)}>Continue</button></div></section>}
 
       {step === 1 && <section className="card"><h2>Dropoff & recipient</h2>
         <label>Recipient name</label><input value={d.recipientName} onChange={(e) => set("recipientName", e.target.value)} />{err("recipientName")}
@@ -153,10 +172,8 @@ export default function BookPage() {
         <label>Nearby landmark</label><input value={d.dropoffLandmark} onChange={(e) => set("dropoffLandmark", e.target.value)} />{err("dropoffLandmark")}
         <label>GhanaPost GPS code (optional)</label>
         <input value={d.ghanaPostGps} onChange={(e) => set("ghanaPostGps", e.target.value.toUpperCase())} placeholder="GA-123-4567" />{err("ghanaPostGps")}
-        <p className="hint">Pin: {d.dropoffLat.toFixed(4)}, {d.dropoffLng.toFixed(4)}</p>
-        <div className="row"><button className="btn ghost" onClick={() => setStep(0)}>Back</button>
-          <button className="btn ghost" onClick={() => useMyLocation("dropoff")}>Use my location</button>
-          <button className="btn" onClick={() => setStep(2)}>Continue</button></div></section>}
+        <div className="row"><button className="btn ghost" onClick={() => goStep(0)}>Back</button>
+          <button className="btn" onClick={() => goStep(2)}>Continue</button></div></section>}
 
       {step === 2 && <section className="card"><h2>Package</h2>
         <label>Category</label>

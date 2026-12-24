@@ -1,9 +1,9 @@
-/* YenkoPa offline shell (F1).
+/* YenkoPa offline shell (F2: map tiles are cross-origin, network only).
  * Caches ONLY the app shell (HTML/manifest/icons + same-origin GET assets).
  * Never caches API responses, tracking tokens, OTPs or order data:
  * booking and tracking require the network and must fail honestly offline.
  */
-const CACHE = "yenkopa-shell-v1";
+const CACHE = "yenkopa-shell-v2";
 const SHELL = ["/", "/index.html", "/manifest.webmanifest", "/icons/icon.svg", "/icons/maskable.svg"];
 
 self.addEventListener("install", (event) => {

@@ -1,10 +1,10 @@
-# YenkoPa frontend (F1 PWA shell)
+# YenkoPa frontend (F2 map pin-drop + live tracking)
 
 **YenkoPa — let's go well. Pay at the door.**
 
 React + Vite + TypeScript PWA serving four surfaces from one codebase:
 customer booking, recipient tracking (`/t/:token`), rider, admin.
-Plan: `delivery-project-frontend-deployment-plan-2026-12-23.md` (F1 slice).
+Plan: `delivery-project-frontend-deployment-plan-2026-12-23.md` (F1 shell, F2 maps).
 Backend contracts verified against `main` 6a05127 on 2026-12-24.
 
 ## Run
@@ -36,8 +36,23 @@ No secrets belong in this app or in `.env` files committed to the repo.
 - Phone auth UI matching the real backend: register (phone + password) →
   6-digit SMS OTP verify → login. *There is no passwordless OTP-login
   endpoint yet* — flagged, not faked.
-- Order list (`GET /courier/orders`), recipient tracking shell with timeline
-  + PIN reminder (polling; live map/WebSocket in F2).
+- Order list (`GET /courier/orders`) with sender live tracking
+  (`/orders/:orderId/track`), recipient tracking (`/t/:token`) with timeline
+  + PIN reminder.
+- F2 map pin-drop in booking (Leaflet + OpenStreetMap tiles with
+  attribution, lazy-loaded chunk): tap/drag pickup & dropoff pins, pilot-zone
+  polygon with in/out indicator, route line, road distance (haversine x 1.3)
+  + fee/ETA strip using the backend formula, "Use my location" with honest
+  permission/timeout errors, reverse-geocoded label via Nominatim
+  (debounced, cached, <=1 req/s, attribution; SAMPLE label in mock mode, no
+  network). Manual landmark + GhanaPost fields remain.
+- F2 live tracking map: pickup/dropoff/rider pins, ETA as a range,
+  arriving state, stale-location state (>60 s UI threshold; backend
+  `is_stale` at 120 s), status timeline, PIN reminder. Polling every 10 s
+  (2 s SAMPLE), upgrading to the backend WebSocket
+  (`WS /deliveries/{task_id}/track?share_token=…`) when a response carries
+  `task_id`. Mock mode simulates the rider along the route (SAMPLE-labelled,
+  OTP 123456 unchanged).
 - Rider shell: online toggle + 25-second offer card wired to dispatch
   endpoints; job flow/earnings/onboarding labelled F3 placeholders.
 - Admin shell: board/queue placeholders mapped to real endpoints (F4).
@@ -47,7 +62,16 @@ No secrets belong in this app or in `.env` files committed to the repo.
 
 ## Known gaps / stubs (deliberate)
 
-- Map pin-drop, sender live tracking, WebSocket: **F2**.
+- Tracking contract gaps for backend: recipient response carries no
+  `task_id` (so the recipient page cannot open the WebSocket from the share
+  token alone — it polls), and neither tracking response sends
+  pickup/dropoff coordinates (live map shows the rider pin only until it
+  does; mock provides sample pins). Sender WebSocket needs a non-header
+  auth path (browser WebSocket cannot set `Authorization`). Authoritative
+  geofence polygon should move server-side (F6).
+- OSM public tiles/Nominatim are pilot-volume only; use a dedicated tile
+  provider / self-hosted Nominatim before scale (`VITE_TILE_URL`,
+  `VITE_NOMINATIM_URL`).
 - Rider job flow, location posting, earnings/COD, onboarding docs: **F3**.
 - Admin queues wired live: **F4**. Paystack live MoMo + webhook proof: **F5**
   (backend MoMo is still a stub; COD-MoMo 1.95% sender fee is display-only
