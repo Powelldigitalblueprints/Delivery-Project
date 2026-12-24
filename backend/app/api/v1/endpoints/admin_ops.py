@@ -9,14 +9,23 @@ Rider suspension with effects stays on the slice-1 route
 no second, effect-free way to suspend.
 """
 
+from datetime import UTC, datetime
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.modules.admin.audit import record_admin_audit
+from app.modules.admin.board import (
+    admin_board,
+    admin_task_detail,
+    dispatch_monitor,
+    list_admin_tasks,
+)
+from app.modules.admin.models import AdminAuditEvent, AdminReviewEvent
 from app.modules.admin.ops import (
     OpsError,
     disposition_without_pin,
@@ -28,27 +37,45 @@ from app.modules.admin.ops import (
     without_pin_queue,
 )
 from app.modules.admin.ops_schemas import (
+    AdminBoardResponse,
     AdminDeliveryResponse,
+    AdminTaskDetailResponse,
+    AdminTaskListResponse,
+    AuditLogEntry,
+    AuditLogResponse,
     ContactRevealResponse,
+    DispatchMonitorResponse,
+    DocumentAccessResponse,
     ForceReassignRequest,
     ForceTransitionRequest,
     LockedCodeItem,
+    PricingConfigResponse,
     UnlockCodeRequest,
     UnlockCodeResponse,
     WithoutPinDispositionRequest,
     WithoutPinItemResponse,
 )
 from app.modules.courier.models import CourierOrder
+from app.modules.courier.pricing import PricingConfig
 from app.modules.deliveries.models import DeliveryTask
 from app.modules.deliveries.state_machine import DeliveryStatus
 from app.modules.dispatch.service import DispatchConfig
 from app.modules.identity.dependencies import (
     PERMISSION_DELIVERIES_AUDIT,
     PERMISSION_DELIVERIES_OPS,
+    PERMISSION_RIDERS_REVIEW,
     require_permission,
 )
 from app.modules.identity.models import User
 from app.modules.money.config import MoneyConfig
+from app.modules.riders.models import RiderDocument
+from app.modules.storage import StorageError, get_storage_provider
+
+
+def _aware(value: datetime | None) -> datetime | None:
+    if value is not None and value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value
 
 router = APIRouter(prefix="/admin/ops", tags=["admin-ops"])
 
@@ -309,3 +336,270 @@ def contact_reveals(
         )
         for reveal in reveals
     ]
+
+
+# --- F4-gap reads: board / tasks / dispatch / pricing / audit ---------
+# Permission-gated like every admin endpoint; each view is audited.
+
+
+@router.get("/board", response_model=AdminBoardResponse)
+def board(
+    actor: User = Depends(require_permission(PERMISSION_DELIVERIES_OPS)),
+    db: Session = Depends(get_db),
+) -> AdminBoardResponse:
+    settings = get_settings()
+    payload = admin_board(
+        db, money_config=MoneyConfig.from_settings(settings)
+    )
+    record_admin_audit(
+        db, actor_user_id=actor.id, action="ADMIN_BOARD_VIEWED",
+        entity_type="DELIVERY_TASK",
+        metadata={
+            "riders": len(payload["riders"]),
+            "tasks": len(payload["tasks"]),
+            "offers": len(payload["offers"]),
+        },
+    )
+    db.commit()
+    return AdminBoardResponse(**payload)
+
+
+@router.get("/tasks", response_model=AdminTaskListResponse)
+def tasks(
+    status_filter: str | None = Query(default=None, alias="status"),
+    rider_id: UUID | None = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    actor: User = Depends(require_permission(PERMISSION_DELIVERIES_OPS)),
+    db: Session = Depends(get_db),
+) -> AdminTaskListResponse:
+    rows, total = list_admin_tasks(
+        db, status=status_filter, rider_id=rider_id,
+        limit=limit, offset=offset,
+    )
+    record_admin_audit(
+        db, actor_user_id=actor.id, action="ADMIN_TASKS_VIEWED",
+        entity_type="DELIVERY_TASK",
+        metadata={"status": status_filter, "count": len(rows), "total": total},
+    )
+    db.commit()
+    return AdminTaskListResponse(
+        total=total, limit=limit, offset=offset, tasks=rows
+    )
+
+
+@router.get("/tasks/{task_id}", response_model=AdminTaskDetailResponse)
+def task_detail(
+    task_id: UUID,
+    actor: User = Depends(require_permission(PERMISSION_DELIVERIES_OPS)),
+    db: Session = Depends(get_db),
+) -> AdminTaskDetailResponse:
+    detail = admin_task_detail(db, task_id)
+    if detail is None:
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "NOT_FOUND", "detail": "Delivery task not found"},
+        )
+    record_admin_audit(
+        db, actor_user_id=actor.id, action="ADMIN_TASK_VIEWED",
+        entity_type="DELIVERY_TASK", entity_id=task_id,
+        metadata={"reference": detail["reference"]},
+    )
+    db.commit()
+    return AdminTaskDetailResponse(**detail)
+
+
+@router.get("/dispatch-monitor", response_model=DispatchMonitorResponse)
+def dispatch_monitor_view(
+    limit: int = Query(default=100, ge=1, le=500),
+    actor: User = Depends(require_permission(PERMISSION_DELIVERIES_OPS)),
+    db: Session = Depends(get_db),
+) -> DispatchMonitorResponse:
+    payload = dispatch_monitor(db, limit=limit)
+    record_admin_audit(
+        db, actor_user_id=actor.id, action="DISPATCH_MONITOR_VIEWED",
+        entity_type="DISPATCH_OFFER",
+        metadata={"offers": len(payload["offers"])},
+    )
+    db.commit()
+    return DispatchMonitorResponse(**payload)
+
+
+@router.get("/pricing-config", response_model=PricingConfigResponse)
+def pricing_config(
+    actor: User = Depends(require_permission(PERMISSION_DELIVERIES_OPS)),
+    db: Session = Depends(get_db),
+) -> PricingConfigResponse:
+    """Settled D1-D10 config, read-only; secrets are never included."""
+    settings = get_settings()
+    pricing = PricingConfig.from_settings(settings)
+    money = MoneyConfig.from_settings(settings)
+    record_admin_audit(
+        db, actor_user_id=actor.id, action="PRICING_CONFIG_VIEWED",
+        entity_type="PRICING_CONFIG",
+        metadata={"pricing_version": pricing.version},
+    )
+    db.commit()
+    return PricingConfigResponse(
+        pricing_version=pricing.version,
+        base_fare_pesewas=pricing.base_fare_pesewas,
+        per_km_pesewas=pricing.per_km_pesewas,
+        minimum_fare_pesewas=pricing.minimum_fare_pesewas,
+        cancel_fee_en_route_pesewas=pricing.cancel_fee_en_route_pesewas,
+        wait_free_minutes=pricing.wait_free_minutes,
+        wait_per_minute_pesewas=pricing.wait_per_minute_pesewas,
+        wait_cap_pesewas=pricing.wait_cap_pesewas,
+        rider_share_percent=pricing.rider_share_percent,
+        rider_minimum_pesewas=pricing.rider_minimum_pesewas,
+        road_factor=pricing.road_factor,
+        quote_ttl_seconds=pricing.quote_ttl_seconds,
+        surge_enabled=pricing.surge_enabled,
+        surge_multiplier=pricing.surge_multiplier,
+        surge_max_multiplier=pricing.surge_max_multiplier,
+        dispatch_offer_expiry_seconds=settings.dispatch_offer_expiry_seconds,
+        dispatch_ring_radii_m=settings.dispatch_ring_radii_m,
+        dispatch_search_timeout_seconds=settings.dispatch_search_timeout_seconds,
+        dispatch_location_freshness_seconds=(
+            settings.dispatch_location_freshness_seconds
+        ),
+        liability_max_declared_pesewas=money.liability_max_declared_pesewas,
+        liability_included_cover_pesewas=money.liability_included_cover_pesewas,
+        liability_protection_rate_bps=money.liability_protection_rate_bps,
+        liability_protection_min_pesewas=money.liability_protection_min_pesewas,
+        liability_protected_max_declared_pesewas=(
+            money.liability_protected_max_declared_pesewas
+        ),
+        claim_window_business_days=money.claim_window_business_days,
+        claims_reserve_per_order_pesewas=money.claims_reserve_per_order_pesewas,
+        cod_cash_max_per_order_pesewas=money.cod_cash_max_per_order_pesewas,
+        cod_rider_cash_cap_pesewas=money.cod_rider_cash_cap_pesewas,
+        cod_remit_deadline_time=money.cod_remit_deadline_time,
+        cod_remit_after_cap_hours=money.cod_remit_after_cap_hours,
+        cod_fee_pesewas=money.cod_fee_pesewas,
+        cod_fee_rider_share_pesewas=money.cod_fee_rider_share_pesewas,
+        cod_momo_max_per_order_pesewas=money.cod_momo_max_per_order_pesewas,
+        cod_probation_deliveries=money.cod_probation_deliveries,
+        cod_probation_days=money.cod_probation_days,
+        cod_probation_max_per_order_pesewas=(
+            money.cod_probation_max_per_order_pesewas
+        ),
+        cod_probation_cash_cap_pesewas=money.cod_probation_cash_cap_pesewas,
+    )
+
+
+@router.get("/audit-log", response_model=AuditLogResponse)
+def audit_log(
+    action: str | None = Query(default=None),
+    entity_type: str | None = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    actor: User = Depends(require_permission(PERMISSION_DELIVERIES_AUDIT)),
+    db: Session = Depends(get_db),
+) -> AuditLogResponse:
+    """Unified audit read (admin audit + review events), newest first.
+
+    Viewing the log is itself audited — that row appears on the
+    next read, exactly like contact-reveals.
+    """
+    audit_query = select(AdminAuditEvent)
+    review_query = select(AdminReviewEvent)
+    if action:
+        audit_query = audit_query.where(AdminAuditEvent.action == action)
+        review_query = review_query.where(AdminReviewEvent.action == action)
+    if entity_type:
+        audit_query = audit_query.where(
+            AdminAuditEvent.entity_type == entity_type
+        )
+        review_query = review_query.where(
+            AdminReviewEvent.entity_type == entity_type
+        )
+    entries: list[AuditLogEntry] = [
+        AuditLogEntry(
+            id=event.id,
+            source="ADMIN_AUDIT",
+            actor_user_id=event.actor_user_id,
+            action=event.action,
+            entity_type=event.entity_type,
+            entity_id=event.entity_id,
+            reason=event.reason,
+            metadata=event.event_metadata,
+            created_at=_aware(event.created_at),
+        )
+        for event in db.scalars(audit_query).all()
+    ] + [
+        AuditLogEntry(
+            id=event.id,
+            source="ADMIN_REVIEW",
+            actor_user_id=event.actor_user_id,
+            action=event.action,
+            entity_type=event.entity_type,
+            entity_id=event.entity_id,
+            reason=event.reason,
+            metadata={
+                "from_status": event.from_status,
+                "to_status": event.to_status,
+            },
+            created_at=_aware(event.created_at),
+        )
+        for event in db.scalars(review_query).all()
+    ]
+    entries.sort(key=lambda e: e.created_at, reverse=True)
+    total = len(entries)
+    page = entries[offset : offset + limit]
+    record_admin_audit(
+        db, actor_user_id=actor.id, action="AUDIT_LOG_VIEWED",
+        entity_type="ADMIN_AUDIT_EVENT",
+        metadata={
+            "action_filter": action,
+            "entity_type_filter": entity_type,
+            "count": len(page),
+            "total": total,
+        },
+    )
+    db.commit()
+    return AuditLogResponse(
+        total=total, limit=limit, offset=offset, entries=page
+    )
+
+
+@router.post(
+    "/riders/{rider_id}/documents/{document_id}/access-url",
+    response_model=DocumentAccessResponse,
+)
+def document_access_url(
+    rider_id: UUID,
+    document_id: UUID,
+    actor: User = Depends(require_permission(PERMISSION_RIDERS_REVIEW)),
+    db: Session = Depends(get_db),
+) -> DocumentAccessResponse:
+    """Short-lived private document URL; 501 until storage exists."""
+    document = db.scalar(
+        select(RiderDocument).where(
+            RiderDocument.id == document_id,
+            RiderDocument.rider_id == rider_id,
+        )
+    )
+    if document is None:
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "NOT_FOUND", "detail": "Document not found"},
+        )
+    record_admin_audit(
+        db, actor_user_id=actor.id, action="RIDER_DOCUMENT_ACCESS_REQUESTED",
+        entity_type="RIDER_DOCUMENT", entity_id=document.id,
+        metadata={"rider_id": str(rider_id), "type": document.document_type},
+    )
+    db.commit()
+    provider = get_storage_provider(get_settings())
+    try:
+        presigned = provider.presign_download(storage_key=document.storage_key)
+    except StorageError as error:
+        raise HTTPException(
+            status_code=error.status_code,
+            detail={"code": error.code, "detail": str(error)},
+        ) from error
+    return DocumentAccessResponse(
+        document_id=document.id,
+        url=presigned.download_url,
+        expires_at=presigned.expires_at,
+    )

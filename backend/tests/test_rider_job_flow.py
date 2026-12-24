@@ -45,6 +45,7 @@ from app.modules.jobs.service import (
     return_complete,
     unable_to_deliver,
 )
+from app.modules.money.models import CodCollection
 from app.modules.riders.models import RiderProfile, RiderVehicle
 from app.modules.tracking.models import TrackingShareLink
 
@@ -76,6 +77,7 @@ def db() -> Generator[Session, None, None]:
         DispatchOffer.__table__,
         ContactReveal.__table__,
         TrackingShareLink.__table__,
+        CodCollection.__table__,
     ]
     Base.metadata.create_all(engine, tables=tables)
     session = sessionmaker(bind=engine, expire_on_commit=False)()

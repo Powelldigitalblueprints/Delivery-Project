@@ -47,6 +47,7 @@ from app.modules.tracking.models import TrackingShareLink
 from app.modules.tracking.schemas import (
     RecipientTrackingResponse,
     SenderTrackingResponse,
+    TrackingPoint,
     TrackingPosition,
     TrackingRider,
     TrackingTimelineEvent,
@@ -395,6 +396,15 @@ def recipient_tracking(
     position = _position_view(db, ctx.task, config, now)
     eta_minutes, eta_target = _eta(ctx, position, config)
     return RecipientTrackingResponse(
+        task_id=ctx.task.id,
+        pickup=TrackingPoint(
+            latitude=float(ctx.quote.pickup_latitude),
+            longitude=float(ctx.quote.pickup_longitude),
+        ),
+        dropoff=TrackingPoint(
+            latitude=float(ctx.quote.dropoff_latitude),
+            longitude=float(ctx.quote.dropoff_longitude),
+        ),
         reference=ctx.order.reference,
         status=status.value,
         is_terminal=status in TERMINAL_STATUSES,
@@ -422,7 +432,6 @@ def sender_tracking(
     return SenderTrackingResponse(
         **base.model_dump(),
         order_id=ctx.order.id,
-        task_id=ctx.task.id,
         pickup_area=ctx.quote.pickup_area,
         pickup_city=ctx.quote.pickup_city,
         proof_type=ctx.task.proof_type,

@@ -32,6 +32,7 @@ from app.modules.courier.models import CourierOrder, CourierQuote
 from app.modules.deliveries.models import DeliveryEvent, DeliveryTask
 from app.modules.deliveries.service import DeliveryError, transition
 from app.modules.deliveries.state_machine import (
+    ACTIVE_ASSIGNMENT_STATUSES,
     PRE_PICKUP_STATUSES,
     TERMINAL_STATUSES,
     ActorType,
@@ -254,6 +255,28 @@ def get_job(
     )
     db.flush()
     return ctx
+
+
+class NoCurrentJob(JobError):
+    code = "NO_CURRENT_JOB"
+    status_code = 404
+
+
+def get_current_job(
+    db: Session, *, rider: RiderProfile, now: datetime | None = None
+) -> JobContext:
+    """The rider's one active job (F3 gap); reveal logged like get_job."""
+    task = db.scalar(
+        select(DeliveryTask).where(
+            DeliveryTask.assigned_rider_id == rider.id,
+            DeliveryTask.status.in_(
+                [status.value for status in ACTIVE_ASSIGNMENT_STATUSES]
+            ),
+        )
+    )
+    if task is None:
+        raise NoCurrentJob("No current job")
+    return get_job(db, task_id=task.id, rider=rider, now=now)
 
 
 def _simple(

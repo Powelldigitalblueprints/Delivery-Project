@@ -32,12 +32,23 @@ class TrackingPosition(BaseModel):
     is_stale: bool
 
 
+class TrackingPoint(BaseModel):
+    latitude: float
+    longitude: float
+
+
 class TrackingTimelineEvent(BaseModel):
     status: str
     at: datetime
 
 
 class RecipientTrackingResponse(BaseModel):
+    # F2 gap closed: task_id lets the recipient open the WebSocket;
+    # pickup/dropoff points let the map draw both pins. Still no
+    # phone numbers, street addresses, package contents or money.
+    task_id: UUID
+    pickup: TrackingPoint
+    dropoff: TrackingPoint
     reference: str
     status: str
     is_terminal: bool
@@ -57,7 +68,6 @@ class RecipientTrackingResponse(BaseModel):
 
 class SenderTrackingResponse(RecipientTrackingResponse):
     order_id: UUID
-    task_id: UUID
     pickup_area: str
     pickup_city: str
     proof_type: str | None

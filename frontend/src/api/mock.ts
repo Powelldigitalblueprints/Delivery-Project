@@ -103,6 +103,12 @@ export function createMockApi(): YenkoPaApi {
     cancel_fee_pesewas: 0, cancel_fee_state: "NONE",
     assigned_at: new Date().toISOString(), picked_up_at: null,
     delivered_at: null,
+    pickup_code_attempts: 0, delivery_pin_attempts: 0,
+    pickup_code_locked_at: null, delivery_pin_locked_at: null,
+    code_max_attempts: 5, arriving_pickup_at: null,
+    arriving_dropoff_at: null, unable_at: null, returning_at: null,
+    returned_at: null, cod_collection_status: null,
+    cod_collected_pesewas: null, cod_outstanding_pesewas: null,
   });
   const requireJob = (taskId: string): JobResponse => {
     if (!job || job.task_id !== taskId)
@@ -340,7 +346,10 @@ export function createMockApi(): YenkoPaApi {
         refresh_expires_at: new Date(now + 30 * 86400e3).toISOString() };
       void phone;
     },
-    async me() { await delay(120); return { id: uuid(), phone_e164: "+233200000000", email: null, status: "ACTIVE" }; },
+    async me() { await delay(120); return { id: uuid(), phone_e164: "+233200000000", email: null, status: "ACTIVE",
+      roles: ["admin"], permissions: ["riders.review", "deliveries.ops",
+        "deliveries.audit", "claims.review", "claims.pay",
+        "money.reconcile", "money.payout", "money.refund"] }; },
     async createQuote(payload) {
       await delay();
       const b = quoteBreakdown({
@@ -492,6 +501,11 @@ export function createMockApi(): YenkoPaApi {
       if (j.status === "UNABLE_TO_DELIVER") j.status = "RETURNING";
       return { ...j };
     },
+    async getCurrentJob() {
+      await delay(80);
+      if (!job) throw new ApiError(404, "No current job", "NO_CURRENT_JOB");
+      return { ...job };
+    },
     async arrivePickup(taskId) {
       await delay(80); const j = requireJob(taskId);
       j.status = "ARRIVING_PICKUP"; return { ...j };
@@ -586,6 +600,32 @@ export function createMockApi(): YenkoPaApi {
         riders: board.riders.map((r) => ({ ...r })),
         tasks: board.tasks.map((t) => ({ ...t })),
         offers: board.offers.map((o) => ({ ...o })) }; },
+    async getPricingConfig() { await delay(80); return {
+      pricing_version: "aggressive-v1", base_fare_pesewas: 1000,
+      per_km_pesewas: 200, minimum_fare_pesewas: 1600,
+      cancel_fee_en_route_pesewas: 800, wait_free_minutes: 5,
+      wait_per_minute_pesewas: 40, wait_cap_pesewas: 800,
+      rider_share_percent: 85, rider_minimum_pesewas: 1400,
+      road_factor: 1.3, quote_ttl_seconds: 600, surge_enabled: false,
+      surge_multiplier: 1, surge_max_multiplier: 1.25,
+      dispatch_offer_expiry_seconds: 25,
+      dispatch_ring_radii_m: [2000, 4000, 7000],
+      dispatch_search_timeout_seconds: 600,
+      dispatch_location_freshness_seconds: 60,
+      liability_max_declared_pesewas: 50000,
+      liability_included_cover_pesewas: 25000,
+      liability_protection_rate_bps: 300,
+      liability_protection_min_pesewas: 500,
+      liability_protected_max_declared_pesewas: 200000,
+      claim_window_business_days: 3, claims_reserve_per_order_pesewas: 50,
+      cod_cash_max_per_order_pesewas: 50000,
+      cod_rider_cash_cap_pesewas: 100000, cod_remit_deadline_time: "22:00",
+      cod_remit_after_cap_hours: 4, cod_fee_pesewas: 200,
+      cod_fee_rider_share_pesewas: 100,
+      cod_momo_max_per_order_pesewas: 200000,
+      cod_probation_deliveries: 20, cod_probation_days: 7,
+      cod_probation_max_per_order_pesewas: 20000,
+      cod_probation_cash_cap_pesewas: 50000 }; },
     async listAdminRiders(status) { await delay(100);
       return adminRiders.filter((r) => !status || r.status === status)
         .map((r) => ({ ...r })); },

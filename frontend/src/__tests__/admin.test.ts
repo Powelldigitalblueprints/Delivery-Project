@@ -32,6 +32,16 @@ describe("admin rules (slice 8 / D4 / D5 / D9 mirrors)", () => {
     expect(rows[0]).toContain("GH₵10.00");
     expect(rows.some((r) => r.join(" ").includes("GH₵1,000"))).toBe(true);
   });
+  it("pricing rows render live config values", async () => {
+    const api = createMockApi();
+    const rows = pricingConfigRows(await api.getPricingConfig());
+    expect(rows[0]).toEqual(["Pricing version", "aggressive-v1",
+      "snapshotted per quote"]);
+    expect(rows.some(([k, v]) => k === "COD cash" && v.includes("GH₵500.00")))
+      .toBe(true);
+    const me = await api.me();
+    expect(me.permissions).toContain("deliveries.ops");
+  });
   it("access state: mock sample, 403 denied", () => {
     expect(adminAccessState("mock", null)).toBe("sample");
     expect(adminAccessState("live", 403)).toBe("denied");

@@ -14,6 +14,7 @@ from app.api.v1.endpoints.messages import router as messages_router
 from app.api.v1.endpoints.money import router as money_router
 from app.api.v1.endpoints.riders import router as riders_router
 from app.api.v1.endpoints.tracking import router as tracking_router
+from app.api.v1.endpoints.uploads import router as uploads_router
 
 api_router = APIRouter()
 api_router.include_router(health_router, tags=["health"])
@@ -30,3 +31,4 @@ api_router.include_router(money_router)
 api_router.include_router(claims_router)
 api_router.include_router(admin_ops_router)
 api_router.include_router(messages_router)
+api_router.include_router(uploads_router)

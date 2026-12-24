@@ -14,7 +14,8 @@ export interface TokenResponse {
   access_token: string; refresh_token: string; token_type: string;
   access_expires_at: string; refresh_expires_at: string;
 }
-export interface UserResponse { id: string; phone_e164: string; email: string | null; status: string }
+export interface UserResponse { id: string; phone_e164: string; email: string | null; status: string;
+  roles: string[]; permissions: string[] }
 export interface MessageResponse { message: string }
 
 export interface AddressSnapshot {
@@ -65,8 +66,7 @@ export interface CourierOrderResponse {
  *  the backend tracking responses do not send pickup/dropoff coordinates
  *  yet (exposure discipline — recipient view is area/city only), nor a
  *  task_id the recipient could open the WebSocket with. These optional
- *  fields let the UI light up when the backend adds them; mock mode
- *  provides sample coordinates so the map UX is demonstrable. */
+ *  Backend now sends task_id + pickup/dropoff points (F2 gap closed). */
 export interface TrackingPoint { latitude: number; longitude: number }
 
 export interface RecipientTrackingResponse {
@@ -164,6 +164,15 @@ export interface JobResponse {
   cancel_fee_pesewas: number; cancel_fee_state: string;
   assigned_at: string | null; picked_up_at: string | null;
   delivered_at: string | null;
+  pickup_code_attempts: number; delivery_pin_attempts: number;
+  pickup_code_locked_at: string | null; delivery_pin_locked_at: string | null;
+  code_max_attempts: number;
+  arriving_pickup_at: string | null; arriving_dropoff_at: string | null;
+  unable_at: string | null; returning_at: string | null;
+  returned_at: string | null;
+  cod_collection_status: string | null;
+  cod_collected_pesewas: number | null;
+  cod_outstanding_pesewas: number | null;
 }
 export interface CompleteDeliveryPayload {
   pin: string | null;
@@ -231,6 +240,8 @@ export interface YenkoPaApi extends AdminApi {
    *  Terminal jobs 404 here (phones hide again), so keep the last
    *  transition response for the delivered/returned summary. */
   getJob(taskId: string): Promise<JobResponse>;
+  /** GET /riders/me/current-job — recover active job after restart. */
+  getCurrentJob(): Promise<JobResponse>;
   arrivePickup(taskId: string): Promise<JobResponse>;
   confirmPickup(taskId: string, code: string): Promise<JobResponse>;
   depart(taskId: string): Promise<JobResponse>;
@@ -245,8 +256,8 @@ export interface YenkoPaApi extends AdminApi {
     reference: string | null): Promise<RemittanceResponse>;
   /** GAP (live throws): no per-job earnings history endpoint yet. */
   getEarningsHistory(): Promise<EarningsHistoryEntry[]>;
-  /** GAP (live throws): no photo/document upload endpoint yet;
-   *  backend expects a pre-existing private storage_key. */
+  /** POST /uploads/presign — 501 STORAGE_NOT_CONFIGURED until a
+   *  private storage provider is configured (fail closed). */
   uploadProofPhoto(fileName: string): Promise<string>;
 }
 
@@ -319,16 +330,45 @@ export interface RefundResponse {
   id: string; order_id: string; amount_pesewas: number; reason: string;
   status: string; provider_reference: string | null; created_at: string;
 }
-/** Frontend audit view: backend audit logs are write-only (gap); only
- *  contact-reveals are readable. Mock supplies SAMPLE audit rows. */
+/** Audit view row (GET /admin/ops/audit-log, deliveries.audit). */
 export interface AuditEntry {
   id: string; at: string; actor: string; action: string;
   target: string; detail: string;
 }
 
+export interface PricingConfigResponse {
+  pricing_version: string; base_fare_pesewas: number; per_km_pesewas: number;
+  minimum_fare_pesewas: number; cancel_fee_en_route_pesewas: number;
+  wait_free_minutes: number; wait_per_minute_pesewas: number;
+  wait_cap_pesewas: number; rider_share_percent: number;
+  rider_minimum_pesewas: number; road_factor: number;
+  quote_ttl_seconds: number; surge_enabled: boolean;
+  surge_multiplier: number; surge_max_multiplier: number;
+  dispatch_offer_expiry_seconds: number; dispatch_ring_radii_m: number[];
+  dispatch_search_timeout_seconds: number;
+  dispatch_location_freshness_seconds: number;
+  liability_max_declared_pesewas: number;
+  liability_included_cover_pesewas: number;
+  liability_protection_rate_bps: number;
+  liability_protection_min_pesewas: number;
+  liability_protected_max_declared_pesewas: number;
+  claim_window_business_days: number;
+  claims_reserve_per_order_pesewas: number;
+  cod_cash_max_per_order_pesewas: number;
+  cod_rider_cash_cap_pesewas: number; cod_remit_deadline_time: string;
+  cod_remit_after_cap_hours: number; cod_fee_pesewas: number;
+  cod_fee_rider_share_pesewas: number;
+  cod_momo_max_per_order_pesewas: number;
+  cod_probation_deliveries: number; cod_probation_days: number;
+  cod_probation_max_per_order_pesewas: number;
+  cod_probation_cash_cap_pesewas: number;
+}
+
 export interface AdminApi {
-  /** GAP live (501): no admin board/task/dispatch endpoint yet. */
+  /** GET /admin/ops/board (deliveries.ops). */
   getBoard(): Promise<AdminBoard>;
+  /** GET /admin/ops/pricing-config (deliveries.ops, read-only). */
+  getPricingConfig(): Promise<PricingConfigResponse>;
   listAdminRiders(status?: string): Promise<AdminRiderResponse[]>;
   reviewRider(id: string, action: "approve" | "reject" | "suspend",
     reason: string | null): Promise<AdminRiderResponse>;
@@ -352,6 +392,6 @@ export interface AdminApi {
   createPayoutBatch(riderIds: string[] | null): Promise<PayoutBatchResponse>;
   createRefund(orderId: string, amountPesewas: number,
     reason: string): Promise<RefundResponse>;
-  /** GAP live (501): audit log write-only; contact-reveals readable. */
+  /** GET /admin/ops/audit-log (deliveries.audit; viewing audited). */
   listAudit(): Promise<AuditEntry[]>;
 }

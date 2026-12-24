@@ -1,5 +1,6 @@
 import type {
-  CourierQuoteCreate, CourierQuoteResponse, TokenResponse, YenkoPaApi,
+  AdminBoard, AuditEntry, CourierQuoteCreate, CourierQuoteResponse,
+  TokenResponse, YenkoPaApi,
 } from "./types";
 import { quoteBreakdown } from "../lib/pricing";
 
@@ -96,6 +97,7 @@ export function createLiveApi(baseUrl: string): YenkoPaApi {
       post("/riders/me/location",
         { latitude, longitude, accuracy_m: accuracyM }),
     getJob: (taskId) => call(`/deliveries/${encodeURIComponent(taskId)}/job`),
+    getCurrentJob: () => call("/riders/me/current-job"),
     arrivePickup: (taskId) => post(`/deliveries/${taskId}/arrive-pickup`, {},
       { "Idempotency-Key": newIdempotencyKey() }),
     confirmPickup: (taskId, code) =>
@@ -126,21 +128,64 @@ export function createLiveApi(baseUrl: string): YenkoPaApi {
         "Per-job earnings history is not available from the backend yet.",
         "EARNINGS_HISTORY_NOT_AVAILABLE");
     },
-    async uploadProofPhoto() {
-      // Flagged gap, not faked: no upload/presign endpoint exists;
-      // complete/document payloads need a private storage_key.
-      throw new ApiError(501,
-        "Photo upload is not available yet — the backend needs a storage key from ops upload.",
-        "PHOTO_UPLOAD_NOT_AVAILABLE");
+    async uploadProofPhoto(fileName) {
+      // Presign contract is live; backend fails closed 501
+      // STORAGE_NOT_CONFIGURED until a storage provider is set up.
+      const presigned = await post<{ storage_key: string; upload_url: string;
+        method: string; headers: Record<string, string> }>(
+        "/uploads/presign",
+        { purpose: "PROOF_PHOTO", filename: fileName,
+          mime_type: "image/jpeg" });
+      const put = await fetch(presigned.upload_url, {
+        method: presigned.method, headers: presigned.headers });
+      if (!put.ok) throw new ApiError(put.status,
+        "Photo upload failed — try again on a better connection.");
+      return presigned.storage_key;
     },
 
-    /* F4 admin — real slice-8/money/claims contracts. Board + audit
-       log have no backend read endpoint yet: flagged 501, not faked. */
-    async getBoard() {
-      throw new ApiError(501,
-        "Live board is not available yet — backend has no admin task/dispatch/rider-location endpoint. Queues below are live.",
-        "ADMIN_BOARD_NOT_AVAILABLE");
+    /* F4 admin — board/tasks/dispatch/pricing/audit reads are live
+       (deliveries.ops / deliveries.audit, views audited). */
+    async getBoard(): Promise<AdminBoard> {
+      const raw = await call<any>("/admin/ops/board");
+      return {
+        generatedAt: raw.generated_at,
+        riders: raw.riders.map((r: any) => ({
+          riderId: r.rider_id, name: r.name, status: r.status,
+          isOnline: r.is_online, latitude: r.latitude,
+          longitude: r.longitude, lastLocationAt: r.last_location_at,
+          activeTaskReference: r.active_task_reference,
+          codOutstandingPesewas: r.cod_outstanding_pesewas,
+          codCapPesewas: r.cod_cap_pesewas,
+          documents: r.documents.map((d: any) => ({
+            type: d.type, status: d.status, expiresOn: d.expires_on })),
+        })),
+        tasks: raw.tasks.map((task: any) => ({
+          taskId: task.task_id, orderId: task.order_id ?? "",
+          reference: task.reference ?? task.task_id, status: task.status,
+          riderId: task.assigned_rider_id, riderName: task.rider_name,
+          pickupArea: task.pickup_area ?? "", dropoffArea: task.dropoff_area ?? "",
+          pickup: task.pickup ?? { latitude: 0, longitude: 0 },
+          dropoff: task.dropoff ?? { latitude: 0, longitude: 0 },
+          paymentMethod: task.payment_method ?? "",
+          codAmountPesewas: task.cod_amount_pesewas,
+          deliveryFeePesewas: task.delivery_fee_pesewas,
+          declaredValuePesewas: task.declared_value_pesewas,
+          protectionSelected: task.protection_selected,
+          createdAt: task.created_at, updatedAt: task.updated_at,
+          timeline: task.timeline.map((e: any) => ({
+            status: e.status, at: e.at, note: e.note ?? undefined })),
+        })),
+        offers: raw.offers.map((o: any) => ({
+          offerId: o.offer_id, taskId: o.task_id,
+          reference: o.reference ?? o.task_id,
+          riderName: o.rider_name ?? o.rider_id, status: o.status,
+          ringM: o.ring_m, offeredAt: o.offered_at,
+          expiresAt: o.expires_at,
+          distanceToPickupM: o.distance_to_pickup_m,
+        })),
+      };
     },
+    getPricingConfig: () => call("/admin/ops/pricing-config"),
     listAdminRiders: (status) =>
       call(`/admin/riders${status ? `?status=${encodeURIComponent(status)}` : ""}`),
     reviewRider: (id, action, reason) =>
@@ -174,10 +219,14 @@ export function createLiveApi(baseUrl: string): YenkoPaApi {
       post("/admin/money/refunds",
         { order_id: orderId, amount_pesewas: amountPesewas, reason },
         { "Idempotency-Key": newIdempotencyKey() }),
-    async listAudit() {
-      throw new ApiError(501,
-        "Audit log is write-only in the backend; contact-reveals below are the readable audit surface.",
-        "AUDIT_LOG_NOT_AVAILABLE");
+    async listAudit(): Promise<AuditEntry[]> {
+      const raw = await call<any>("/admin/ops/audit-log?limit=100");
+      return raw.entries.map((e: any) => ({
+        id: e.id, at: e.created_at,
+        actor: e.actor_user_id ?? "system", action: e.action,
+        target: e.entity_id ?? e.entity_type,
+        detail: e.reason ?? e.entity_type,
+      }));
     },
   };
 }
