@@ -1,0 +1,43 @@
+diff --git a/.github/workflows/backend-ci.yml b/.github/workflows/backend-ci.yml
+index b103ba2..64eed2d 100644
+--- a/.github/workflows/backend-ci.yml
++++ b/.github/workflows/backend-ci.yml
+@@ -25,3 +25,38 @@ jobs:
+       - run: python -m pip install -e ".[dev]"
+       - run: ruff check app tests
+       - run: pytest
++
++  test-postgres:
++    # PostGIS lane (slice 4, design §10): proves migrations to head and
++    # the ST_DWithin/ST_Distance dispatch path on real PostgreSQL.
++    runs-on: ubuntu-latest
++    defaults:
++      run:
++        working-directory: backend
++    services:
++      postgres:
++        image: postgis/postgis:16-3.4
++        env:
++          POSTGRES_USER: delivery
++          POSTGRES_PASSWORD: delivery
++          POSTGRES_DB: delivery_test
++        ports:
++          - 5432:5432
++        options: >-
++          --health-cmd "pg_isready -U delivery -d delivery_test"
++          --health-interval 5s
++          --health-timeout 5s
++          --health-retries 10
++    env:
++      DATABASE_URL: postgresql+psycopg://delivery:delivery@localhost:5432/delivery_test
++      TEST_POSTGRES_URL: postgresql+psycopg://delivery:delivery@localhost:5432/delivery_test
++    steps:
++      - uses: actions/checkout@v4
++      - uses: actions/setup-python@v5
++        with:
++          python-version: "3.12"
++          cache: pip
++          cache-dependency-path: backend/pyproject.toml
++      - run: python -m pip install -e ".[dev]"
++      - run: alembic upgrade head
++      - run: pytest tests/test_dispatch_postgres.py -q
