@@ -65,3 +65,7 @@ class UserResponse(BaseModel):
     phone_e164: str
     email: str | None
     status: str
+    # F4 gap closed: UI role-gating reads these; enforcement stays
+    # per-endpoint permission checks (no implicit admin shortcut).
+    roles: list[str] = []
+    permissions: list[str] = []

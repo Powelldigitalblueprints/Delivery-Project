@@ -35,11 +35,13 @@ from app.modules.jobs.service import (
     complete_delivery,
     confirm_pickup,
     depart,
+    get_current_job,
     get_job,
     request_return,
     return_complete,
     unable_to_deliver,
 )
+from app.modules.money.models import CodCollection
 from app.modules.riders.models import RiderProfile
 
 router = APIRouter(tags=["jobs"])
@@ -81,8 +83,11 @@ def _raise(db: Session, error: JobError) -> HTTPException:
     )
 
 
-def _job_response(ctx: JobContext) -> JobResponse:
+def _job_response(db: Session, ctx: JobContext) -> JobResponse:
     quote, order, task = ctx.quote, ctx.order, ctx.task
+    collection = db.scalar(
+        select(CodCollection).where(CodCollection.order_id == order.id)
+    )
     return JobResponse(
         task_id=task.id,
         order_id=order.id,
@@ -130,6 +135,29 @@ def _job_response(ctx: JobContext) -> JobResponse:
         assigned_at=task.assigned_at,
         picked_up_at=task.picked_up_at,
         delivered_at=task.delivered_at,
+        pickup_code_attempts=order.pickup_code_attempts,
+        delivery_pin_attempts=order.delivery_pin_attempts,
+        pickup_code_locked_at=order.pickup_code_locked_at,
+        delivery_pin_locked_at=order.delivery_pin_locked_at,
+        code_max_attempts=_config().code_max_attempts,
+        arriving_pickup_at=task.arriving_pickup_at,
+        arriving_dropoff_at=task.arriving_dropoff_at,
+        unable_at=task.unable_at,
+        returning_at=task.returning_at,
+        returned_at=task.returned_at,
+        cod_collection_status=collection.status if collection else None,
+        cod_collected_pesewas=(
+            collection.collected_total_pesewas if collection else None
+        ),
+        cod_outstanding_pesewas=(
+            max(
+                0,
+                collection.collected_goods_pesewas
+                - collection.remitted_pesewas,
+            )
+            if collection
+            else None
+        ),
     )
 
 
@@ -141,7 +169,17 @@ def _run(db: Session, fn, **kwargs) -> JobResponse:
     db.commit()
     db.refresh(ctx.task)
     db.refresh(ctx.order)
-    return _job_response(ctx)
+    return _job_response(db, ctx)
+
+
+@router.get("/riders/me/current-job", response_model=JobResponse)
+def get_my_current_job(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> JobResponse:
+    """F3 gap closed: recover the active job after an app restart."""
+    rider = _owned_rider(db, current_user.id)
+    return _run(db, get_current_job, rider=rider)
 
 
 @router.get("/deliveries/{task_id}/job", response_model=JobResponse)

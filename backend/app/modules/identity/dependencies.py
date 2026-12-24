@@ -12,6 +12,7 @@ from app.core.config import get_settings
 from app.core.database import get_db
 from app.modules.identity.models import (
     Permission,
+    Role,
     RolePermission,
     User,
     UserRole,
@@ -117,3 +118,27 @@ def require_permission(permission_key: str):
         return current_user
 
     return dependency
+
+
+def user_roles_and_permissions(
+    db: Session, user_id: UUID
+) -> tuple[list[str], list[str]]:
+    """Sorted role keys + permission keys held via roles (for /auth/me)."""
+    roles = sorted(
+        db.scalars(
+            select(Role.key)
+            .join(UserRole, UserRole.role_id == Role.id)
+            .where(UserRole.user_id == user_id)
+        ).all()
+    )
+    permissions = sorted(
+        set(
+            db.scalars(
+                select(Permission.key)
+                .join(RolePermission, RolePermission.permission_id == Permission.id)
+                .join(UserRole, UserRole.role_id == RolePermission.role_id)
+                .where(UserRole.user_id == user_id)
+            ).all()
+        )
+    )
+    return roles, permissions

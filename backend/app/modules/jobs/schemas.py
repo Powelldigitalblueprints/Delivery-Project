@@ -45,6 +45,21 @@ class JobResponse(BaseModel):
     assigned_at: datetime | None
     picked_up_at: datetime | None
     delivered_at: datetime | None
+    # F3 gap closed: attempt counters/lockouts, stage stamps and COD
+    # collection state ride along so the rider UI needs no second call.
+    pickup_code_attempts: int = 0
+    delivery_pin_attempts: int = 0
+    pickup_code_locked_at: datetime | None = None
+    delivery_pin_locked_at: datetime | None = None
+    code_max_attempts: int = 5
+    arriving_pickup_at: datetime | None = None
+    arriving_dropoff_at: datetime | None = None
+    unable_at: datetime | None = None
+    returning_at: datetime | None = None
+    returned_at: datetime | None = None
+    cod_collection_status: str | None = None
+    cod_collected_pesewas: int | None = None
+    cod_outstanding_pesewas: int | None = None
 
 
 class CodeConfirm(BaseModel):

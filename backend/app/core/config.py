@@ -78,6 +78,13 @@ class Settings(BaseSettings):
     # (link becomes {base}/track/{token}); unset = token only, no URL.
     tracking_share_base_url: str | None = None
 
+    # Private object storage (rider documents / proof photos). No
+    # provider is configured yet: presign endpoints fail closed 501
+    # (app.modules.storage) instead of inventing public URLs.
+    storage_provider: str = "none"
+    storage_bucket: str | None = None
+    storage_presign_ttl_seconds: int = 900
+
     # Money / COD (slice 7, design §5). No live payment provider is wired:
     # the only implemented provider is the in-process fake MoMo stub, and
     # webhook verification needs an explicitly configured secret.

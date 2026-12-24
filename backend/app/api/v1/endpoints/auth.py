@@ -12,7 +12,12 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.redis import get_redis_client
-from app.modules.identity.dependencies import _bearer, get_current_user, get_token_service
+from app.modules.identity.dependencies import (
+    _bearer,
+    get_current_user,
+    get_token_service,
+    user_roles_and_permissions,
+)
 from app.modules.identity.models import User, UserSession
 from app.modules.identity.otp import (
     OtpRateLimitError,
@@ -249,5 +254,16 @@ def confirm_password_reset(
 
 
 @router.get("/me", response_model=UserResponse)
-def get_me(current_user: User = Depends(get_current_user)) -> UserResponse:
-    return UserResponse.model_validate(current_user)
+def get_me(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> UserResponse:
+    roles, permissions = user_roles_and_permissions(db, current_user.id)
+    return UserResponse(
+        id=current_user.id,
+        phone_e164=current_user.phone_e164,
+        email=current_user.email,
+        status=current_user.status,
+        roles=roles,
+        permissions=permissions,
+    )

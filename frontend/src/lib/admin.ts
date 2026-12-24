@@ -1,9 +1,7 @@
 /**
  * F4 admin pure logic — mirrors backend slice 8 / D4 / D5 / D9 rules.
- * Board/task/dispatch shapes are frontend views: the backend has NO
- * admin live-board, task list/detail or dispatch-monitor endpoint yet
- * (verified 2026-12-24), so live mode flags that gap and mock mode
- * supplies rich SAMPLE data. Everything else maps to real endpoints.
+ * Board/task/dispatch/pricing/audit reads are live backend endpoints
+ * (deliveries.ops / deliveries.audit); mock mode supplies SAMPLE data.
  */
 import { PRICING } from "./pricing";
 
@@ -35,7 +33,7 @@ export const reassignNeedsCustodyNote = (status: string) =>
   ["PICKED_UP", "EN_ROUTE", "ARRIVING_DROPOFF", "UNABLE_TO_DELIVER",
    "RETURNING"].includes(status);
 
-/* ---- Board shapes (frontend view; SAMPLE in mock, gap live) ---- */
+/* ---- Board shapes (GET /admin/ops/board; SAMPLE in mock) ---- */
 export interface BoardRider {
   riderId: string; name: string; status: string; isOnline: boolean;
   latitude: number | null; longitude: number | null;
@@ -181,10 +179,13 @@ export function codSummary(collections: Array<{
   };
 }
 
-/* ---- Pricing/config view (read-only; backend env-only, no endpoint) ---- */
-export function pricingConfigRows(): Array<[string, string, string]> {
+/* ---- Pricing/config view (GET /admin/ops/pricing-config) ---- */
+import type { PricingConfigResponse } from "../api/types";
+export function pricingConfigRows(
+  config?: PricingConfigResponse | null,
+): Array<[string, string, string]> {
   const g = (p: number) => `GH₵${(p / 100).toFixed(2)}`;
-  return [
+  if (!config) return [
     ["Base fare", g(PRICING.baseFarePesewas), "D1 aggressive set"],
     ["Per km", g(PRICING.perKmPesewas), "distance = haversine × 1.3"],
     ["Minimum fare", g(PRICING.minimumFarePesewas), "no surge (D6, cap 1.25×)"],
@@ -195,10 +196,29 @@ export function pricingConfigRows(): Array<[string, string, string]> {
     ["Included cover", g(PRICING.includedCoverPesewas), "D4; protection 3% (min GH₵5) to GH₵2,000"],
     ["Dispatch offers", "25s, rings 2/4/7 km, 10-min expiry", "D5 sequential"],
   ];
+  return [
+    ["Pricing version", config.pricing_version, "snapshotted per quote"],
+    ["Base fare", g(config.base_fare_pesewas), "D1 aggressive set"],
+    ["Per km", g(config.per_km_pesewas), `distance = haversine × ${config.road_factor}`],
+    ["Minimum fare", g(config.minimum_fare_pesewas),
+      config.surge_enabled ? `surge ${config.surge_multiplier}× (cap ${config.surge_max_multiplier}×)`
+        : `no surge (D6, cap ${config.surge_max_multiplier}×)`],
+    ["Rider share", `${config.rider_share_percent}% (min ${g(config.rider_minimum_pesewas)})`, "D3"],
+    ["Cancel fee en route", g(config.cancel_fee_en_route_pesewas),
+      `D2; wait ${config.wait_free_minutes} min free then ${g(config.wait_per_minute_pesewas)}/min cap ${g(config.wait_cap_pesewas)}`],
+    ["COD cash", `fee ${g(config.cod_fee_pesewas)}, goods ≤ ${g(config.cod_cash_max_per_order_pesewas)}`,
+      `D9; rider cash cap ${g(config.cod_rider_cash_cap_pesewas)}, remit ${config.cod_remit_deadline_time}`],
+    ["COD MoMo", `goods ≤ ${g(config.cod_momo_max_per_order_pesewas)}, sender bears 1.95%`, "F-D4"],
+    ["Included cover", g(config.liability_included_cover_pesewas),
+      `D4; protection ${config.liability_protection_rate_bps / 100}% (min ${g(config.liability_protection_min_pesewas)}) to ${g(config.liability_protected_max_declared_pesewas)}`],
+    ["Dispatch offers",
+      `${config.dispatch_offer_expiry_seconds}s, rings ${config.dispatch_ring_radii_m.map((m) => m / 1000).join("/")} km, ${config.dispatch_search_timeout_seconds / 60}-min expiry`,
+      "D5 sequential"],
+  ];
 }
 
-/** Role gate helper: backend /auth/me returns no permissions yet, so UI
- *  gating is advisory — 401/403 from endpoints is the real boundary. */
+/** Role gate helper: /auth/me now returns roles+permissions; UI gating
+ *  is advisory — 401/403 from endpoints is the real boundary. */
 export const ADMIN_PERMISSIONS = ["riders.review", "merchants.review",
   "deliveries.ops", "deliveries.audit", "claims.review", "claims.pay",
   "money.reconcile", "money.payout", "money.refund"] as const;

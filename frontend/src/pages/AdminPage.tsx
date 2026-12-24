@@ -4,19 +4,18 @@
  * codes, force-transition/reassign, without-PIN disposition,
  * contact-reveals, claims queue/decide/pay, reconciliation, COD
  * collections, payout batches, refunds. Each endpoint is permission-
- * gated server-side (no implicit admin shortcut); /auth/me returns no
- * permissions yet, so UI gating is advisory and 401/403 is surfaced.
- * GAP (flagged, not faked): no admin live-board/task-list/dispatch-
- * monitor/rider-location endpoint, no rider document review, no
- * pricing/config endpoint, audit log write-only. Mock mode supplies
- * rich SAMPLE board/audit so the cockpit is demonstrable.
+ * gated server-side (no implicit admin shortcut); /auth/me returns
+ * roles+permissions for advisory UI gating, 401/403 is surfaced.
+ * Board/tasks/dispatch/pricing/audit reads are live endpoints.
+ * Remaining gap: rider document access needs a storage provider
+ * (501 fail-closed). Mock mode supplies rich SAMPLE data.
  */
 import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
 import { api, API_MODE, ApiError } from "../api";
 import type {
   AdminBoard, AdminRiderResponse, AuditEntry, ClaimResponse,
   CodCollectionResponse, ContactReveal, LockedCodeItem,
-  ReconciliationResponse, WithoutPinItem,
+  PricingConfigResponse, ReconciliationResponse, WithoutPinItem,
 } from "../api";
 import {
   adminAccessState, claimDaysLeft, claimEntitlement, codSummary,
@@ -52,6 +51,7 @@ export default function AdminPage() {
   const [collections, setCollections] = useState<CodCollectionResponse[]>([]);
   const [reveals, setReveals] = useState<ContactReveal[]>([]);
   const [audit, setAudit] = useState<AuditEntry[]>([]);
+  const [pricing, setPricing] = useState<PricingConfigResponse | null>(null);
   const [auditGap, setAuditGap] = useState<string | null>(null);
   const [selectedTask, setSelectedTask] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -81,6 +81,7 @@ export default function AdminPage() {
       settle(api.listCodCollections(), setCollections),
       settle(api.listContactReveals(), setReveals),
       settle(api.listAudit(), setAudit),
+      settle(api.getPricingConfig(), setPricing),
     ]);
   }, []);
   useEffect(() => { void load(); }, [load]);
@@ -127,8 +128,8 @@ export default function AdminPage() {
           deliveries.ops, claims.review, money.reconcile…). The backend
           enforces each permission per endpoint.</>}
         {access !== "sample" && access !== "denied" && <>
-          Live queues below. Board/map needs a backend admin-board endpoint
-          (flagged gap); permissions are enforced server-side per endpoint.</>}
+          Live board, queues, pricing and audit below; permissions are
+          enforced server-side per endpoint.</>}
       </div>
       {error && <div className="warn" role="alert">{error}</div>}
       {notice && <div className="ok" role="status">{notice}</div>}
@@ -389,10 +390,10 @@ export default function AdminPage() {
 
       {tab === "config" && <section className="card">
         <h2>Pricing / config (read-only)</h2>
-        <p className="hint">No config endpoint exists — values are backend env,
-          restart to change. Shown from the unit-tested frontend mirror;
-          guarded edit is a backend gap, not faked here.</p>
-        <table><tbody>{pricingConfigRows().map(([k, v, note]) =>
+        <p className="hint">Live settled config from the backend
+          (GET /admin/ops/pricing-config). Values are env-backed;
+          restart to change. Guarded edit is not faked here.</p>
+        <table><tbody>{pricingConfigRows(pricing).map(([k, v, note]) =>
           <tr key={k}><td>{k}</td><td>{v}</td><td className="hint">{note}</td></tr>)}
         </tbody></table>
       </section>}

@@ -75,6 +75,15 @@ export default function RiderPage() {
         try { await loadJob(saved); setOnline(true); }
         catch { localStorage.removeItem(TASK_KEY); }
       }
+      if (!saved) {
+        // Recover the active job from the backend after a restart
+        // (GET /riders/me/current-job); 404 simply means no job.
+        try {
+          const current = await api.getCurrentJob();
+          setJob(current); setOnline(true);
+          localStorage.setItem(TASK_KEY, current.task_id);
+        } catch { /* no current job */ }
+      }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
