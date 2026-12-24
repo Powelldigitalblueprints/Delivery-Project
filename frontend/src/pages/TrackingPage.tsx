@@ -1,9 +1,27 @@
-import { useEffect, useState } from "react";
+import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
-import { api, type RecipientTrackingResponse } from "../api";
+import {
+  api, API_BASE_URL, API_MODE, type RecipientTrackingResponse,
+} from "../api";
+import {
+  etaRange, formatAge, isArriving, isStaleAge, positionAgeSeconds,
+} from "../lib/geo";
+import { openTrackingSocket, trackingSocketUrl } from "../lib/trackingSocket";
 
-/** Recipient tracking shell /t/:token — no account, minimal data (slice 6).
- *  F2 adds the live map + WebSocket; F1 polls the share-link endpoint. */
+const MapView = lazy(() => import("../components/map/MapView"));
+
+/**
+ * Live tracking (F2) — recipient share link /t/:token and sender view
+ * /orders/:orderId/track share this screen.
+ *
+ * Transport: polling GET /track/{token} every 10 s (2 s in SAMPLE mode so
+ * the simulated rider visibly moves), upgrading to the backend WebSocket
+ * (WS /deliveries/{task_id}/track?share_token=…) when a response carries
+ * task_id. CONTRACT GAP: today's recipient response has no task_id and no
+ * pickup/dropoff coordinates, so live recipient tracking polls and the map
+ * shows the rider pin (plus pickup/dropoff pins when the backend/mock
+ * provides them). See api/types.ts.
+ */
 const LABEL: Record<string, string> = {
   SEARCHING: "Finding your rider", ASSIGNED: "Rider assigned",
   ARRIVING_PICKUP: "Rider is picking up your parcel", PICKED_UP: "Parcel picked up",
@@ -13,19 +31,59 @@ const LABEL: Record<string, string> = {
   EXPIRED_NO_RIDER: "No rider was available",
 };
 
-export default function TrackingPage() {
-  const { token = "" } = useParams();
+function TrackingScreen({ load, shareToken, audience }: {
+  load: () => Promise<RecipientTrackingResponse>;
+  shareToken?: string;
+  audience: "recipient" | "sender";
+}) {
   const [data, setData] = useState<RecipientTrackingResponse | null>(null);
   const [error, setError] = useState("");
+  const [nowMs, setNowMs] = useState(Date.now());
+  const [wsLive, setWsLive] = useState(false);
+  const fetchedAtRef = useRef<number>(Date.now());
+  const loadRef = useRef(load);
+  loadRef.current = load;
+  const terminal = data?.is_terminal ?? false;
+
+  // Polling (always the fallback; paused while the socket is delivering).
   useEffect(() => {
+    if (terminal) return;
     let live = true;
-    const load = () => api.getTracking(token)
-      .then((d) => { if (live) { setData(d); setError(""); } })
+    const fetchOnce = () => loadRef.current()
+      .then((d) => {
+        if (!live) return;
+        fetchedAtRef.current = Date.now();
+        setData(d); setError("");
+      })
       .catch((e) => { if (live) setError(e instanceof Error ? e.message : "Link not valid."); });
-    load();
-    const id = setInterval(load, 15000); // polling fallback; WS in F2
+    fetchOnce();
+    if (wsLive) return () => { live = false; };
+    const id = setInterval(fetchOnce, API_MODE === "mock" ? 2000 : 10000);
     return () => { live = false; clearInterval(id); };
-  }, [token]);
+  }, [wsLive, terminal]);
+
+  // WebSocket upgrade when the backend gives us a task_id (live mode only).
+  const taskId = data?.task_id ?? null;
+  useEffect(() => {
+    if (API_MODE !== "live" || !taskId || !shareToken || terminal) return;
+    const close = openTrackingSocket(
+      trackingSocketUrl(API_BASE_URL, taskId, shareToken),
+      {
+        onUpdate: (msg) => {
+          fetchedAtRef.current = Date.now();
+          setData(msg.data); setError(""); setWsLive(true);
+        },
+        onClose: () => setWsLive(false), // polling resumes automatically
+        onError: () => setWsLive(false),
+      });
+    return () => { close(); setWsLive(false); };
+  }, [taskId, shareToken, terminal]);
+
+  // Tick the "last updated" age every second between updates.
+  useEffect(() => {
+    const id = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, []);
 
   if (error && !data) return (
     <main className="wrap"><section className="card">
@@ -36,25 +94,81 @@ export default function TrackingPage() {
   );
   if (!data) return <main className="wrap"><p className="hint">Loading your delivery…</p></main>;
 
+  const age = positionAgeSeconds(data.position, nowMs, fetchedAtRef.current);
+  const stale = !!data.position && (data.position.is_stale || isStaleAge(age));
+  const riderPoint = data.position
+    ? { latitude: data.position.latitude, longitude: data.position.longitude }
+    : null;
+  const targetPoint = data.eta_target === "PICKUP" ? data.pickup : data.dropoff;
+  const arriving = !data.is_terminal && isArriving({
+    status: data.status, etaMinutes: data.eta_minutes,
+    rider: riderPoint, target: targetPoint ?? null,
+  });
+  const eta = !data.is_terminal && !stale ? etaRange(data.eta_minutes) : null;
+  const hasMapPoints = !!(riderPoint || data.pickup || data.dropoff);
+
   return (
     <main className="wrap">
       <div className="hero"><h1>{LABEL[data.status] ?? data.status}</h1>
         <p>{data.reference} · to {data.dropoff_area}, {data.dropoff_city}
-          {data.eta_minutes != null && !data.is_terminal &&
-            <> · about {data.eta_minutes} min away</>}</p></div>
-      {!data.is_terminal && (
+          {eta && <> · about {eta.minMinutes}–{eta.maxMinutes} min away</>}
+          {API_MODE === "mock" && <> · SAMPLE simulated rider</>}</p></div>
+
+      {arriving && (
+        <div className="ok" role="status"><strong>Your rider is arriving.</strong>{" "}
+          {audience === "recipient"
+            ? "Please come to the door with your 4-digit PIN ready."
+            : "The recipient should have their 4-digit PIN ready."}</div>
+      )}
+      {!data.is_terminal && audience === "recipient" && (
         <div className="warn"><strong>Have your 4-digit PIN ready.</strong>{" "}
           Give it to the rider only when your parcel is in your hands — that is
-          how we know it reached you. Pay at the door as agreed with the sender.</div>)}
+          how we know it reached you. Pay at the door as agreed with the sender.</div>
+      )}
+      {stale && !data.is_terminal && (
+        <div className="warn" role="status"><strong>Rider signal delayed.</strong>{" "}
+          Last location update was {formatAge(age)} — the rider may still be
+          moving. We will refresh the map as soon as the signal returns.</div>
+      )}
+
+      <section className="card" aria-label="Live map">
+        <h3>Live map{API_MODE === "mock" ? " (SAMPLE)" : ""}</h3>
+        {hasMapPoints ? (
+          <Suspense fallback={<div className="map-fallback">Loading map…</div>}>
+            <MapView
+              pickup={data.pickup ?? null} dropoff={data.dropoff ?? null}
+              rider={riderPoint} riderStale={stale}
+              showZone showRoute={!!(data.pickup && data.dropoff)}
+              heightPx={360}
+              ariaLabel="Live delivery map with pickup, dropoff and rider pins" />
+          </Suspense>
+        ) : (
+          <div className="map-fallback">
+            The map appears once your rider is assigned and sharing location.
+          </div>
+        )}
+        <div className="map-meta">
+          <span className="pill">P · Pickup</span>
+          <span className="pill amber">D · Dropoff</span>
+          <span className={`pill ${stale ? "grey" : ""}`}>R · Rider{stale ? " (delayed)" : ""}</span>
+          {eta && <span className="pill">ETA {eta.minMinutes}–{eta.maxMinutes} min</span>}
+          {data.position && (
+            <span className="pill grey">Location updated {formatAge(age)}</span>
+          )}
+          <span className="pill grey">
+            {wsLive ? "Live connection" : data.is_terminal ? "Final status" : "Updating automatically"}
+          </span>
+        </div>
+      </section>
+
       {data.rider && <section className="card"><h3>Your rider</h3>
         <p><strong>{data.rider.first_name}</strong>
           {data.rider.vehicle_colour && <> · {data.rider.vehicle_colour}</>}
           {data.rider.vehicle_type && <> {data.rider.vehicle_type}</>}
           {data.rider.vehicle_registration && <> · {data.rider.vehicle_registration}</>}</p>
         {data.position && <p className="hint">
-          Last location update {data.position.age_seconds}s ago
-          {data.position.is_stale && " (signal delayed — rider may still be moving)"}.
-          Live map arrives in F2.</p>}
+          Last location update {formatAge(age)}
+          {stale && " (signal delayed — rider may still be moving)"}.</p>}
       </section>}
       <section className="card"><h3>Progress</h3>
         <ul className="timeline">
@@ -65,5 +179,21 @@ export default function TrackingPage() {
           {!data.is_terminal && <li><strong>Delivered — PIN confirmed</strong></li>}
         </ul></section>
     </main>
+  );
+}
+
+export default function TrackingPage() {
+  const { token = "" } = useParams();
+  return (
+    <TrackingScreen audience="recipient" shareToken={token}
+      load={() => api.getTracking(token)} />
+  );
+}
+
+export function SenderTrackingPage() {
+  const { orderId = "" } = useParams();
+  return (
+    <TrackingScreen audience="sender"
+      load={() => api.getSenderTracking(orderId)} />
   );
 }

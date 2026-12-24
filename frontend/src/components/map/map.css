@@ -1,0 +1,15 @@
+/* F2 map styles — loaded with the lazy Leaflet chunk, not the initial CSS. */
+.yp-map-shell{position:relative;border:1.5px solid var(--line);border-radius:14px;overflow:hidden;margin:.8rem 0;background:#e8e2d2}
+.yp-map{width:100%;z-index:0}
+.yp-map .leaflet-container{font:inherit}
+.yp-map-recentre{position:absolute;right:.6rem;bottom:1.6rem;z-index:500;background:#fff;color:var(--green-dark);border:1.5px solid var(--green);border-radius:999px;padding:.4rem .9rem;font-weight:750;font-size:.85rem;cursor:pointer;box-shadow:0 1px 4px rgba(20,40,30,.25)}
+.yp-pin-wrap{background:none;border:0}
+.yp-pin{display:flex;align-items:center;justify-content:center;width:34px;height:34px;border-radius:50% 50% 50% 4px;transform:rotate(-45deg);color:#fff;font-weight:850;font-size:.95rem;border:2.5px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,.35)}
+.yp-pin>span{transform:rotate(45deg)}
+.yp-pin-rider{transform:none}
+.yp-pin-rider>span{transform:none}
+.yp-pin-pickup{background:var(--green)}
+.yp-pin-dropoff{background:#d97706}
+.yp-pin-rider{background:#1d4ed8;border-radius:50%}
+.yp-pin-active{outline:3px solid var(--amber);outline-offset:1px}
+.yp-pin-stale{background:#6b7280;opacity:.75}

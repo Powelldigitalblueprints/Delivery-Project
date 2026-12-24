@@ -49,3 +49,12 @@ td:last-child,th:last-child{text-align:right;font-variant-numeric:tabular-nums}
 .check{display:flex;gap:.7rem;align-items:flex-start;margin:.9rem 0}.check input{width:auto;margin-top:.25rem;transform:scale(1.35)}
 .radio-card{border:2px solid var(--line);border-radius:14px;padding:.9rem 1rem;margin:.6rem 0;cursor:pointer;display:block;font-weight:600}
 .radio-card.sel{border-color:var(--green);background:#e6f4ec}
+
+/* F2 pin-drop panel chrome (map itself is lazy; see components/map) */
+.map-fallback{display:flex;align-items:center;justify-content:center;min-height:180px;background:#eee7d6;border:1.5px dashed #c9c2b2;border-radius:14px;color:var(--muted);font-weight:650;margin:.8rem 0;padding:1rem;text-align:center}
+.map-meta{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center;margin:.4rem 0}
+.pin-tabs{display:flex;gap:.5rem;margin:.6rem 0}
+.pin-tab{flex:1;padding:.65rem .8rem;border-radius:12px;border:2px solid var(--line);background:#fff;font-weight:750;cursor:pointer;color:var(--ink)}
+.pin-tab.on{border-color:var(--green);background:#e6f4ec}
+.pin-tab .in{color:var(--green-dark)}
+.pin-tab .out{color:var(--danger)}

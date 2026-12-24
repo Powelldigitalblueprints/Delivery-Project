@@ -61,6 +61,14 @@ export interface CourierOrderResponse {
   tracking_token: string | null; tracking_url: string | null;
   confirmed_at: string; created_at: string;
 }
+/** Coordinates the tracking map can draw when present. CONTRACT GAP (F2):
+ *  the backend tracking responses do not send pickup/dropoff coordinates
+ *  yet (exposure discipline — recipient view is area/city only), nor a
+ *  task_id the recipient could open the WebSocket with. These optional
+ *  fields let the UI light up when the backend adds them; mock mode
+ *  provides sample coordinates so the map UX is demonstrable. */
+export interface TrackingPoint { latitude: number; longitude: number }
+
 export interface RecipientTrackingResponse {
   reference: string; status: string; is_terminal: boolean;
   dropoff_area: string; dropoff_city: string;
@@ -71,6 +79,17 @@ export interface RecipientTrackingResponse {
   eta_minutes: number | null; eta_target: string | null;
   timeline: Array<{ status: string; at: string }>;
   delivered_at: string | null; updated_at: string;
+  /** Optional/future (see TrackingPoint note): not sent by backend yet. */
+  task_id?: string | null;
+  pickup?: TrackingPoint | null;
+  dropoff?: TrackingPoint | null;
+}
+
+/** GET /courier/orders/{order_id}/tracking (sender, bearer auth). */
+export interface SenderTrackingResponse extends RecipientTrackingResponse {
+  order_id: string; task_id: string;
+  pickup_area: string; pickup_city: string;
+  proof_type: string | null; share_link_expires_at: string | null;
 }
 export interface OfferResponse {
   id: string; task_id: string; status: string; ring_m: number;
@@ -97,6 +116,7 @@ export interface YenkoPaApi {
   confirmOrder(quoteId: string, idempotencyKey: string): Promise<CourierOrderResponse>;
   listOrders(): Promise<CourierOrderResponse[]>;
   getTracking(token: string): Promise<RecipientTrackingResponse>;
+  getSenderTracking(orderId: string): Promise<SenderTrackingResponse>;
   setAvailability(isOnline: boolean): Promise<AvailabilityResponse>;
   listOffers(): Promise<OfferResponse[]>;
   respondToOffer(offerId: string, accept: boolean): Promise<OfferResponse>;
