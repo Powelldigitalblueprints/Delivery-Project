@@ -4,7 +4,7 @@ from fastapi import HTTPException, status
 
 from app.core.config import get_settings
 from app.modules.identity.arkesel import ArkeselSmsSender
-from app.modules.identity.otp import SmsSender
+from app.modules.identity.notifications import SmsSender
 
 
 def get_sms_sender() -> SmsSender:

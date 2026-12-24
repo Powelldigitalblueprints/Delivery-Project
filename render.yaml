@@ -1,17 +1,31 @@
-# YenkoPa staging/pilot blueprint — CONFIG ONLY.
-# Nothing here deploys until Abdul approves spend and applies the
-# blueprint in his own Render account (see docs/deploy-staging.md).
-# Secrets are sync:false — Abdul enters every value himself in Render.
-# Region: frankfurt is Render's closest region to Accra (lower latency
-# than US regions; same region family Powell already uses).
-# Plans target the approved pilot envelope of roughly $20-33/month:
-# API starter + worker starter + smallest paid Postgres. Verify current
-# Render pricing at apply time; free tiers are NOT used (free web
-# services sleep, free Postgres expires — both fatal for dispatch).
+# YenkoPa FREE pilot blueprint — CONFIG ONLY (Abdul, 2026-12-24:
+# Netlify free + Render free for the pilot stage).
+# Nothing deploys until Abdul applies this in his own Render account
+# (click sequence + limits: docs/deploy-staging.md "Free pilot").
+# Secrets are sync:false — Abdul enters every value himself.
+# Region: frankfurt, Render's closest region to Accra.
+#
+# Free-tier shape (verified against Render docs 2026-12-24):
+# - ONE free web service. It sleeps after 15 min without inbound
+#   traffic; wake takes up to ~1 minute. 750 free instance-hours per
+#   workspace/month (24/7 keep-warm = 720-744h: fits barely, only if
+#   no other free service runs). No shell, no one-off jobs, 1 instance.
+# - NO free worker/cron exists, so dispatch sweep + SMS outbox +
+#   Bachs reconciler run as threads inside the API
+#   (RUN_WORKERS_IN_PROCESS=true) and pause while it sleeps.
+# - NO shell/preDeploy on free, so migrations run at startup
+#   (RUN_MIGRATIONS_ON_STARTUP=true, idempotent upgrade head).
+# - Free Postgres: 1 GB, EXPIRES 30 days after creation (+14-day
+#   grace to upgrade, then deleted), no backups. Day-25 trigger in
+#   the runbook: export + upgrade or migrate. Neon free (PostGIS,
+#   no expiry) is the documented alternative; Render DB is default
+#   per Abdul's instruction.
+# Paid shape ($20-33/mo: starter API + starter worker + paid DB,
+# toggles off) is preserved in git history / runbook upgrade path.
 
 databases:
   - name: yenkopa-db
-    plan: basic-256mb
+    plan: free
     region: frankfurt
     postgresMajorVersion: "16"
     # PostGIS: migration 0010 runs CREATE EXTENSION IF NOT EXISTS
@@ -24,7 +38,7 @@ services:
     name: yenkopa-api
     runtime: python
     region: frankfurt
-    plan: starter
+    plan: free
     rootDir: backend
     buildCommand: pip install .
     startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
@@ -88,59 +102,10 @@ services:
       # Storage provider unchosen: presign endpoints fail closed 501.
       - key: STORAGE_PROVIDER
         value: none
-
-  - type: worker
-    name: yenkopa-worker
-    runtime: python
-    region: frankfurt
-    plan: starter
-    rootDir: backend
-    buildCommand: pip install .
-    # One worker service runs all three loops for the pilot:
-    # dispatch sweep, SMS outbox, Bachs reconciler. Split into
-    # separate services only when volume justifies the spend.
-    startCommand: >-
-      python -m app.workers.dispatch_worker &
-      python -m app.workers.notification_worker &
-      python -m app.workers.payment_reconciler_worker &
-      wait -n
-    autoDeploy: false
-    envVars:
-      - key: PYTHON_VERSION
-        value: "3.12"
-      - key: APP_ENV
-        value: staging
-      - key: DEBUG
-        value: "false"
-      - key: LOG_LEVEL
-        value: INFO
-      - key: DATABASE_URL
-        sync: false
-      - key: JWT_SECRET_KEY
-        sync: false
-      - key: OTP_PEPPER
-        sync: false
-      - key: DELIVERY_CODE_PEPPER
-        sync: false
-      - key: NOTIFICATION_ENCRYPTION_KEY
-        sync: false
-      - key: ARKESEL_API_KEY
-        sync: false
-      - key: ARKESEL_SENDER_ID
-        value: YENKOPA
-      - key: ARKESEL_SANDBOX
+      # Free-pilot toggles (see header). Turn BOTH off when moving to
+      # the paid worker service + explicit migration step.
+      - key: RUN_WORKERS_IN_PROCESS
         value: "true"
-      - key: PAYMENT_PROVIDER
-        value: fake
-      - key: BACHS_ENABLED
-        value: "false"
-      - key: BACHS_API_KEY
-        sync: false
-      - key: BACHS_WEBHOOK_SECRET
-        sync: false
-      - key: BACHS_BASE_URL
-        value: https://api.bachs.io
-      - key: BACHS_FEE_BPS
-        value: "350"
-      - key: TRACKING_SHARE_BASE_URL
-        value: https://yenkopa.com
+      - key: RUN_MIGRATIONS_ON_STARTUP
+        value: "true"
+

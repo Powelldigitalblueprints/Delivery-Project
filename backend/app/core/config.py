@@ -138,6 +138,17 @@ class Settings(BaseSettings):
     cod_probation_max_per_order_pesewas: int = 20000  # GH₵200/order
     cod_probation_cash_cap_pesewas: int = 50000  # GH₵500 outstanding
 
+    # Free-pilot deployment (Abdul, 2026-12-24: Netlify free + Render
+    # free). Render free has no worker/cron/shell, so the pilot runs
+    # the dispatch sweep, SMS outbox and Bachs reconciler as threads
+    # inside the API process and applies migrations at startup. Both
+    # default OFF: paid staging/production keep the separate worker
+    # service and explicit migration step. In-process workers assume
+    # exactly ONE API instance (Render free enforces that); never
+    # enable with multiple instances or alongside the worker service.
+    run_workers_in_process: bool = False
+    run_migrations_on_startup: bool = False
+
     @field_validator("api_v1_prefix")
     @classmethod
     def normalise_api_prefix(cls, value: str) -> str:
