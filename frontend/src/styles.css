@@ -8,6 +8,7 @@ a{color:var(--green);font-weight:600}
 .nav{margin-left:auto;display:flex;gap:.9rem;flex-wrap:wrap}
 .nav a{color:#fff;text-decoration:none;font-size:.92rem;padding:.35rem .2rem}
 .nav a.active{border-bottom:3px solid var(--amber)}
+.nav-signout{background:none;border:0;color:#fff;font:inherit;font-size:.92rem;padding:.35rem .2rem;cursor:pointer;text-decoration:underline}
 .mock-banner{background:var(--amber);color:#3a2a00;text-align:center;font-weight:700;font-size:.85rem;padding:.45rem 1rem}
 .wrap{max-width:880px;margin:0 auto;padding:1rem 1rem 4rem}
 .wrap.wide{max-width:1180px}

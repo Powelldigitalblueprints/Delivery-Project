@@ -1,7 +1,53 @@
-import { Link, NavLink, Outlet } from "react-router-dom";
-import { API_MODE } from "../api";
+import { useCallback, useEffect, useState } from "react";
+import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
+import { api, API_MODE, ApiError, getAccessToken, setAccessToken } from "../api";
+import { AUTH_CHANGED_EVENT, formatAccountLabel, isSessionExpired } from "../lib/auth";
+
+type AuthState =
+  | { kind: "signed-out" }
+  | { kind: "checking" }
+  | { kind: "signed-in"; label: string };
 
 export default function Layout() {
+  const nav = useNavigate();
+  const location = useLocation();
+  const [auth, setAuth] = useState<AuthState>(() =>
+    getAccessToken() ? { kind: "checking" } : { kind: "signed-out" });
+
+  const refresh = useCallback(async () => {
+    if (!getAccessToken()) { setAuth({ kind: "signed-out" }); return; }
+    setAuth((prev) => prev.kind === "signed-in" ? prev : { kind: "checking" });
+    try {
+      const me = await api.me();
+      setAuth({ kind: "signed-in", label: formatAccountLabel(me.phone_e164) });
+    } catch (e) {
+      if (e instanceof ApiError && isSessionExpired(e.status)) {
+        setAccessToken(null); // also fires AUTH_CHANGED_EVENT
+        setAuth({ kind: "signed-out" });
+      } else {
+        // Network / cold-start failure: token may still be valid, don't log out.
+        setAuth({ kind: "signed-in", label: "Account" });
+      }
+    }
+  }, []);
+
+  useEffect(() => { void refresh(); }, [refresh, location.pathname]);
+  useEffect(() => {
+    const onChange = () => void refresh();
+    window.addEventListener(AUTH_CHANGED_EVENT, onChange);
+    window.addEventListener("storage", onChange);
+    return () => {
+      window.removeEventListener(AUTH_CHANGED_EVENT, onChange);
+      window.removeEventListener("storage", onChange);
+    };
+  }, [refresh]);
+
+  function signOut() {
+    setAccessToken(null);
+    setAuth({ kind: "signed-out" });
+    nav("/auth");
+  }
+
   return (
     <>
       <header className="topbar">
@@ -12,7 +58,16 @@ export default function Layout() {
         <nav className="nav" aria-label="Main">
           <NavLink to="/book">Book</NavLink>
           <NavLink to="/orders">My orders</NavLink>
-          <NavLink to="/auth">Sign in</NavLink>
+          {auth.kind === "signed-out"
+            ? <NavLink to="/auth">Sign in</NavLink>
+            : <>
+                <NavLink to="/orders" aria-label="Your account">
+                  {auth.kind === "checking" ? "Account" : auth.label}
+                </NavLink>
+                <button type="button" className="nav-signout" onClick={signOut}>
+                  Sign out
+                </button>
+              </>}
           <NavLink to="/rider">Rider</NavLink>
           <NavLink to="/admin">Admin</NavLink>
         </nav>
