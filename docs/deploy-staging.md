@@ -22,7 +22,7 @@ Superseded for the pilot by Abdul's free-tier decision — see
 **Free pilot** below for limits and upgrade triggers. This paid
 table is the upgrade target.
 
-## 1. Render (Abdul's own account — not Powell's, not Collins's)
+## 1. Render (the project owner's authorized account)
 
 1. Render dashboard → New → Blueprint → connect
    `Powelldigitalblueprints/Delivery-Project`, branch `main`.
@@ -41,30 +41,42 @@ table is the upgrade target.
 
 ## 2. Migrations 0001–0014
 
-Run once against staging, in order, from a Render shell on the API
-service (or locally with the external connection string):
+**Free pilot:** the Render free web service has no shell or pre-deploy
+command. The API is configured with
+`RUN_MIGRATIONS_ON_STARTUP=true`, so its startup hook runs
+`alembic upgrade head` before the application begins serving traffic.
+Do not run a second migration process while the API is starting.
 
-```bash
-cd backend
-alembic upgrade head   # applies 0001 -> 0014 in sequence
-alembic current        # expect 0014_claims_admin_ops
+After startup, verify the revision using the database's external
+connection string from a trusted local machine:
+
+```sql
+SELECT version_num FROM alembic_version;
 ```
 
-- Migration `0010` runs `CREATE EXTENSION IF NOT EXISTS postgis`.
-  If Render refuses it, open the database PSQL shell as owner, run
-  `CREATE EXTENSION postgis;` manually, then re-run `alembic upgrade head`.
-- Roles/permissions are seeded by migrations 0007, 0013, 0014
-  (admin role; riders.review, merchants.review, money.*,
-  claims.*, deliveries.ops, deliveries.audit). No extra seed step.
+Expected revision: `0014_claims_admin_ops`. Also inspect Render app
+logs for every migration through `0014_claims_admin_ops` and the
+application startup completion message. A live deploy status alone
+does not prove migrations completed.
+
+- Migration `0010` creates the PostGIS extension. If extension
+  creation fails, connect to the staging database as its owner,
+  run `CREATE EXTENSION IF NOT EXISTS postgis;`, then allow the API
+  startup migration hook to retry.
+- Roles and permissions are seeded by migrations 0007, 0013, 0014.
+- For a paid deployment, use an explicit one-off migration step
+  before starting the API, with the startup migration toggle disabled.
 - Never run migrations against production from a laptop. Staging
-  first, always; production gets the same command after staging passes.
+  first, always. Production requires a separately approved release.
 
 ## 3. First admin bootstrap
 
 There is deliberately no self-service admin path.
 
-1. Register Abdul's account through the PWA OTP flow (staging).
-2. In the database PSQL shell, grant the seeded admin role:
+1. Register the authorized administrator's account through the PWA OTP flow (staging).
+2. Render Free has no database shell. Connect to the staging database
+   from a trusted local machine using its external connection string,
+   then grant the seeded admin role:
 
 ```sql
 INSERT INTO user_roles (user_id, role_id)
