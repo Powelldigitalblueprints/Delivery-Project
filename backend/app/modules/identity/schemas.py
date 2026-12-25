@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class RegisterRequest(BaseModel):
+    full_name: str | None = Field(default=None, min_length=2, max_length=160)
     phone: str = Field(min_length=7, max_length=30)
     password: str = Field(min_length=12, max_length=128)
     email: str | None = Field(default=None, max_length=320)
@@ -67,5 +68,6 @@ class UserResponse(BaseModel):
     status: str
     # F4 gap closed: UI role-gating reads these; enforcement stays
     # per-endpoint permission checks (no implicit admin shortcut).
+    display_name: str | None = None
     roles: list[str] = []
     permissions: list[str] = []

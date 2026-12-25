@@ -60,7 +60,8 @@ export function createLiveApi(baseUrl: string): YenkoPaApi {
 
   return {
     mode: "live",
-    register: (phone, password) => post("/auth/register", { phone, password }),
+    register: (phone, password, fullName) => post("/auth/register", { phone, password, full_name: fullName }),
+    updateProfileName: (fullName: string) => call("/customers/me", { method: "PATCH", body: JSON.stringify({ first_name: fullName.trim().split(/\s+/)[0], last_name: fullName.trim().split(/\s+/).slice(1).join(" ") || null }) }),
     verifyPhone: (phone, code) => post("/auth/verify-phone", { phone, code }),
     async login(phone, password) {
       const tokens = await post<TokenResponse>("/auth/login", { phone, password });

@@ -16,6 +16,8 @@ const STATUS_LABEL: Record<string, string> = {
 export default function OrdersPage() {
   const [orders, setOrders] = useState<CourierOrderResponse[] | null>(null);
   const [error, setError] = useState("");
+  const [name, setName] = useState(""); const [needsName, setNeedsName] = useState(false); const [saved, setSaved] = useState(false);
+  useEffect(() => { api.me().then((m) => setNeedsName(!m.display_name)).catch(() => {}); }, []);
   useEffect(() => {
     api.listOrders().then(setOrders)
       .catch((e) => setError(e instanceof Error ? e.message : "Could not load orders."));
@@ -23,6 +25,7 @@ export default function OrdersPage() {
   return (
     <main className="wrap">
       <h1>My orders</h1>
+      {needsName && !saved && <div className="card"><strong>Add your name</strong><p className="hint">Shown in the header instead of your phone number.</p><input value={name} onChange={(e) => setName(e.target.value)} placeholder="Full name" autoComplete="name" /> <button className="btn" disabled={name.trim().length < 2} onClick={() => api.updateProfileName(name).then(() => { setSaved(true); window.location.reload(); }).catch((e) => setError(e instanceof Error ? e.message : "Could not save name."))}>Save name</button></div>}
       {error && <div className="warn" role="alert">{error} <Link to="/auth">Sign in</Link></div>}
       {!orders && !error && <p className="hint">Loading…</p>}
       {orders?.length === 0 && <div className="card"><p>No deliveries yet.</p>

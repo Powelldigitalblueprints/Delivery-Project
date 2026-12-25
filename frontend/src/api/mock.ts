@@ -332,6 +332,7 @@ export function createMockApi(): YenkoPaApi {
 
   return {
     mode: "mock",
+    async updateProfileName() { await delay(); return {}; },
     async register() { await delay(); return { message: `SAMPLE: enter OTP ${MOCK_OTP} (no SMS sent in mock mode).` }; },
     async verifyPhone(_phone, code) {
       await delay();

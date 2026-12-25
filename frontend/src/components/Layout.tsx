@@ -19,7 +19,7 @@ export default function Layout() {
     setAuth((prev) => prev.kind === "signed-in" ? prev : { kind: "checking" });
     try {
       const me = await api.me();
-      setAuth({ kind: "signed-in", label: formatAccountLabel(me.phone_e164) });
+      setAuth({ kind: "signed-in", label: formatAccountLabel(me.phone_e164, me.display_name) });
     } catch (e) {
       if (e instanceof ApiError && isSessionExpired(e.status)) {
         setAccessToken(null); // also fires AUTH_CHANGED_EVENT

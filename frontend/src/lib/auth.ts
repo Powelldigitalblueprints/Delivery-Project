@@ -2,7 +2,8 @@
 export const AUTH_CHANGED_EVENT = "yenkopa:auth-changed";
 
 /** Header account label from the backend phone identity (no name field exists). */
-export function formatAccountLabel(phoneE164: string | null | undefined): string {
+export function formatAccountLabel(phoneE164: string | null | undefined, displayName?: string | null): string {
+  if (displayName?.trim()) return displayName.trim();
   if (!phoneE164) return "Account";
   const digits = phoneE164.replace(/[^\d]/g, "");
   const local = digits.startsWith("233") && digits.length === 12

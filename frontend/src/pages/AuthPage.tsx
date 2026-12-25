@@ -11,6 +11,7 @@ import { isValidGhanaPhone, isValidOtp, normalizeGhanaPhone } from "../lib/valid
 export default function AuthPage() {
   const nav = useNavigate();
   const [mode, setMode] = useState<"login" | "register" | "otp">("login");
+  const [fullName, setFullName] = useState("");
   const [phone, setPhone] = useState("");
   const [password, setPassword] = useState("");
   const [code, setCode] = useState("");
@@ -34,6 +35,8 @@ export default function AuthPage() {
         {msg && <div className="warn" role="alert">{msg}</div>}
 
         {mode !== "otp" && <>
+          {mode === "register" && <><label>Full name</label>
+          <input value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="e.g. Abdul Mensah" autoComplete="name" /></>}
           <label>Phone number</label>
           <input value={phone} onChange={(e) => setPhone(e.target.value)} inputMode="tel"
             placeholder="024 000 0000" autoComplete="tel" />
@@ -53,9 +56,9 @@ export default function AuthPage() {
             <button className="btn ghost" onClick={() => setMode("register")}>Create account</button></p>
         </>}
         {mode === "register" && <>
-          <p><button className="btn block" disabled={busy || !phoneOk || password.length < 12}
+          <p><button className="btn block" disabled={busy || !phoneOk || password.length < 12 || fullName.trim().length < 2}
             onClick={() => run(async () => {
-              const r = await api.register(normalizeGhanaPhone(phone), password);
+              const r = await api.register(normalizeGhanaPhone(phone), password, fullName.trim());
               setMsg(r.message); setMode("otp");
             })}>Send SMS code</button></p>
           <p className="hint">Already have an account?{" "}
