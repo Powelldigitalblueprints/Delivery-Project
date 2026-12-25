@@ -127,6 +127,8 @@ export const ghs = (pesewas: number): string =>
   `GH₵${(pesewas / 100).toLocaleString("en-GH", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 export const pesewasFromGhs = (value: string): number => {
-  const n = Number.parseFloat(value.replace(/[^0-9.]/g, ""));
+  const cleaned = value.trim().replace(/,/g, "");
+  if (!/^\d+(\.\d{1,2})?$/.test(cleaned)) return 0;
+  const n = Number.parseFloat(cleaned);
   return Number.isFinite(n) && n > 0 ? roundHalfUp(n * 100) : 0;
 };

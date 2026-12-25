@@ -42,7 +42,22 @@ export default function BookPage() {
   const [payConfig, setPayConfig] = useState<PaymentConfigResponse | null>(null);
   const [checkoutNote, setCheckoutNote] = useState("");
   useEffect(() => { api.getPaymentConfig().then(setPayConfig).catch(() => null); }, []);
-  const momoAvailable = payConfig?.momo_available ?? true;
+  const momoAvailable = payConfig?.momo_available ?? false;
+  const confirmKeyRef = useRef<{ quoteId: string; key: string } | null>(null);
+  const confirmedRef = useRef<CourierOrderResponse | null>(null);
+  useEffect(() => {
+    if (payConfig && !payConfig.momo_available && d.paymentMethod !== "COD_CASH")
+      setD((prev) => ({ ...prev, paymentMethod: "COD_CASH" }));
+  }, [payConfig, d.paymentMethod]);
+  useEffect(() => {
+    if (!quote) return;
+    const ms = new Date(quote.expires_at).getTime() - Date.now();
+    const clear = () => { setQuote(null); setFatalAuth(false);
+      setFatal("Quote expired — get a fresh exact quote."); };
+    if (ms <= 0) { clear(); return; }
+    const id = setTimeout(clear, ms);
+    return () => clearTimeout(id);
+  }, [quote]);
   const set = <K extends keyof BookingDraft>(k: K, v: BookingDraft[K]) => {
     setD((p) => ({ ...p, [k]: v })); setQuote(null);
   };
@@ -101,16 +116,27 @@ export default function BookPage() {
   }
   async function confirm() {
     if (!quote) return;
+    if (new Date(quote.expires_at).getTime() <= Date.now()) {
+      setQuote(null); setFatal("Quote expired — get a fresh exact quote."); return;
+    }
     setBusy(true); setFatal(""); setFatalAuth(false);
     try {
-      const o = await api.confirmOrder(quote.id, crypto.randomUUID());
+      if (!confirmKeyRef.current || confirmKeyRef.current.quoteId !== quote.id)
+        confirmKeyRef.current = { quoteId: quote.id, key: crypto.randomUUID() };
+      const o = confirmedRef.current ?? await api.confirmOrder(
+        quote.id, confirmKeyRef.current.key);
+      confirmedRef.current = o; // retry must never re-confirm / lose the PIN
       if (d.paymentMethod === "MOMO_PREPAID") {
-        const intent = await api.createPrepaidIntent(o.id);
-        if (API_MODE === "live" && intent.checkout_url) {
-          window.location.assign(intent.checkout_url);
-          return;
+        try {
+          const intent = await api.createPrepaidIntent(o.id);
+          if (API_MODE === "live" && intent.checkout_url) {
+            window.location.assign(intent.checkout_url);
+            return;
+          }
+          setCheckoutNote("SAMPLE Bachs checkout — in live mode you would now pay by Ghana MoMo on the secure Bachs page. No rider is searched until payment confirms.");
+        } catch {
+          setCheckoutNote("Order created, but MoMo checkout could not start. Keep your PIN below and retry payment from My orders — do not book again.");
         }
-        setCheckoutNote("SAMPLE Bachs checkout — in live mode you would now pay by Ghana MoMo on the secure Bachs page. No rider is searched until payment confirms.");
       }
       setOrder(o); setStep(4);
     } catch (e) { showFatal(e, "Could not confirm."); }
@@ -158,7 +184,7 @@ export default function BookPage() {
         {order.tracking_url && <p>Tracking link: <Link to={order.tracking_url}>{order.tracking_url}</Link></p>}
         <p>Total to collect at the door: <strong>{ghs(order.total_collectable_pesewas)}</strong></p>
         <div className="row"><Link className="btn" to="/orders">My orders</Link>
-          <button className="btn ghost" onClick={() => { setOrder(null); setQuote(null); setStep(0); }}>Book another</button></div>
+          <button className="btn ghost" onClick={() => { setOrder(null); setQuote(null); confirmedRef.current = null; confirmKeyRef.current = null; setStep(0); }}>Book another</button></div>
       </section>
     </main>
   );

@@ -15,12 +15,15 @@ export default function Layout() {
     getAccessToken() ? { kind: "checking" } : { kind: "signed-out" });
 
   const refresh = useCallback(async () => {
-    if (!getAccessToken()) { setAuth({ kind: "signed-out" }); return; }
+    const tokenAtStart = getAccessToken();
+    if (!tokenAtStart) { setAuth({ kind: "signed-out" }); return; }
     setAuth((prev) => prev.kind === "signed-in" ? prev : { kind: "checking" });
     try {
       const me = await api.me();
+      if (getAccessToken() !== tokenAtStart) return; // signed out/switched mid-flight
       setAuth({ kind: "signed-in", label: formatAccountLabel(me.phone_e164, me.display_name) });
     } catch (e) {
+      if (getAccessToken() !== tokenAtStart) return;
       if (e instanceof ApiError && isSessionExpired(e.status)) {
         setAccessToken(null); // also fires AUTH_CHANGED_EVENT
         setAuth({ kind: "signed-out" });
@@ -57,7 +60,7 @@ export default function Layout() {
         </div>
         <nav className="nav" aria-label="Main">
           <NavLink to="/book">Book</NavLink>
-          <NavLink to="/orders">My orders</NavLink>
+          {auth.kind === "signed-out" && <NavLink to="/orders">My orders</NavLink>}
           {auth.kind === "signed-out"
             ? <NavLink to="/auth">Sign in</NavLink>
             : <>

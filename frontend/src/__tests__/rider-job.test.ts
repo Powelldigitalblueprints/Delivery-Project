@@ -156,7 +156,7 @@ describe("mock rider job simulation (SAMPLE)", () => {
       cod_collected_pesewas: 17120, cod_collection_method: "CASH",
       cod_reference: null,
     })).rejects.toThrow(/reason and a proof photo/);
-    const key = await api.uploadProofPhoto("door.jpg");
+    const key = await api.uploadProofPhoto(new File(["x"], "door.jpg", { type: "image/jpeg" }));
     const job = await api.completeDelivery(taskId, {
       pin: null, without_pin_reason: "phone dead, ID checked",
       proof_photo_key: key, cod_collected_pesewas: 17120,

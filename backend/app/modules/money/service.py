@@ -593,7 +593,9 @@ def handle_webhook(
         result = _apply_refund_event(db, event=event, now=now)
         _record_webhook_event(
             db, provider_name=provider.name,
-            event_id=event.provider_event_id, event_type=event.event_type,
+            event_id=(event.provider_event_id if result.http_status == 200
+                      else f"{event.provider_event_id}:retry:{uuid4().hex[:12]}"),
+            event_type=event.event_type,
             intent=result.intent, status=result.status,
             payload=event.raw, now=now)
         return result
@@ -612,7 +614,14 @@ def handle_webhook(
             event_id=event.provider_event_id, event_type=event.event_type,
             intent=intent, status=status, payload=event.raw, now=now)
     if intent is None:
-        record("IGNORED")
+        # Audit each delivery under a unique id: recording the bare event
+        # id would poison Bachs' retry (duplicate check would replay
+        # IGNORED/200 and the payment could never fulfil).
+        _record_webhook_event(
+            db, provider_name=provider.name,
+            event_id=f"{event.provider_event_id}:unknown:{uuid4().hex[:12]}",
+            event_type=event.event_type, intent=None, status="IGNORED",
+            payload=event.raw, now=now)
         return WebhookResult("IGNORED", False, None,
                              "Unknown payment reference; retry",
                              http_status=409)
@@ -742,8 +751,8 @@ class RiderCodState:
             )
         if self.overdue_pesewas > 0:
             return False, "Rider has overdue COD remittance"
-        if self.over_cap:
-            return False, "Rider is at the COD cash cap"
+        if self.outstanding_pesewas + goods_pesewas > self.cash_cap_pesewas:
+            return False, "Rider would exceed the COD cash cap"
         return True, ""
 
 

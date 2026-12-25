@@ -590,9 +590,9 @@ export function createMockApi(): YenkoPaApi {
         created_at: new Date().toISOString() };
     },
     async getEarningsHistory() { await delay(80); return [...history]; },
-    async uploadProofPhoto(fileName) {
+    async uploadProofPhoto(file) {
       await delay(80);
-      return `sample/proof/${Date.now()}-${fileName.replace(/[^a-z0-9.]+/gi, "-")}`;
+      return `sample/proof/${Date.now()}-${file.name.replace(/[^a-z0-9.]+/gi, "-")}`;
     },
 
     /* F4 SAMPLE admin */

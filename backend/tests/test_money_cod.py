@@ -1080,6 +1080,11 @@ def test_bachs_bad_signature_audited_and_unknown_ref_409(db: Session):
                              body=body, config=BACHS_CONFIG,
                              provider=provider, now=NOW)
     assert outcome.http_status == 409
+    # Bachs retry of the same event must still 409, not replay IGNORED/200.
+    retry = handle_webhook(db, provider_name="bachs", headers=headers,
+                           body=body, config=BACHS_CONFIG,
+                           provider=provider, now=NOW)
+    assert retry.http_status == 409 and retry.replayed is False
 
 
 def test_bachs_underpaid_and_checkout_completed_do_not_fulfil(db: Session):

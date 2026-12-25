@@ -125,6 +125,10 @@ function TrackingScreen({ load, shareToken, audience }: {
           Give it to the rider only when your parcel is in your hands — that is
           how we know it reached you. Pay at the door as agreed with the sender.</div>
       )}
+      {error && !data.is_terminal && (
+        <div className="warn" role="status"><strong>Connection lost.</strong>{" "}
+          Showing the last update received; we keep retrying automatically.</div>
+      )}
       {stale && !data.is_terminal && (
         <div className="warn" role="status"><strong>Rider signal delayed.</strong>{" "}
           Last location update was {formatAge(age)} — the rider may still be
@@ -185,7 +189,7 @@ function TrackingScreen({ load, shareToken, audience }: {
 export default function TrackingPage() {
   const { token = "" } = useParams();
   return (
-    <TrackingScreen audience="recipient" shareToken={token}
+    <TrackingScreen key={token} audience="recipient" shareToken={token}
       load={() => api.getTracking(token)} />
   );
 }
@@ -193,7 +197,7 @@ export default function TrackingPage() {
 export function SenderTrackingPage() {
   const { orderId = "" } = useParams();
   return (
-    <TrackingScreen audience="sender"
+    <TrackingScreen key={orderId} audience="sender"
       load={() => api.getSenderTracking(orderId)} />
   );
 }

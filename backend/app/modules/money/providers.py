@@ -288,7 +288,7 @@ class BachsProvider:
         payment_status = str(
             data.get("payment_status") or charge.get("status") or "").lower()
         status_raw = str(data.get("status") or "").lower()
-        if payment_status == "succeeded" or status_raw == "completed":
+        if payment_status == "succeeded":  # checkout "completed" alone may be failed/underpaid
             status = "CAPTURED"
         elif payment_status in {"failed", "canceled", "cancelled"} or status_raw == "cancelled":
             status = "FAILED"
