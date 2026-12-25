@@ -14,7 +14,7 @@ export interface TokenResponse {
   access_token: string; refresh_token: string; token_type: string;
   access_expires_at: string; refresh_expires_at: string;
 }
-export interface UserResponse { id: string; phone_e164: string; email: string | null; status: string;
+export interface UserResponse { id: string; phone_e164: string; email: string | null; status: string; display_name?: string | null;
   roles: string[]; permissions: string[] }
 export interface MessageResponse { message: string }
 
@@ -213,10 +213,11 @@ export interface EarningsHistoryEntry {
 /** The surface every page uses. Mock and live implementations both satisfy it. */
 export interface YenkoPaApi extends AdminApi {
   readonly mode: "mock" | "live";
-  register(phone: string, password: string): Promise<MessageResponse>;
+  register(phone: string, password: string, fullName?: string): Promise<MessageResponse>;
   verifyPhone(phone: string, code: string): Promise<MessageResponse>;
   login(phone: string, password: string): Promise<TokenResponse>;
   me(): Promise<UserResponse>;
+  updateProfileName(fullName: string): Promise<unknown>;
   createQuote(payload: CourierQuoteCreate): Promise<CourierQuoteResponse>;
   confirmOrder(quoteId: string, idempotencyKey: string): Promise<CourierOrderResponse>;
   listOrders(): Promise<CourierOrderResponse[]>;

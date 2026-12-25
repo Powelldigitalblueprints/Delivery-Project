@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.redis import get_redis_client
+from app.modules.customers.models import CustomerProfile
 from app.modules.identity.dependencies import (
     _bearer,
     get_current_user,
@@ -102,6 +103,10 @@ def register(
     db.add(user)
     try:
         db.flush()
+        if payload.full_name and payload.full_name.strip():
+            parts = payload.full_name.strip().split(None, 1)
+            db.add(CustomerProfile(user_id=user.id, first_name=parts[0][:80],
+                                   last_name=(parts[1][:80] if len(parts) > 1 else None)))
         _issue_code(db, phone, "PHONE_VERIFICATION", redis_client)
         db.commit()
     except Exception:
@@ -259,7 +264,10 @@ def get_me(
     db: Session = Depends(get_db),
 ) -> UserResponse:
     roles, permissions = user_roles_and_permissions(db, current_user.id)
+    profile = db.get(CustomerProfile, current_user.id)
+    display_name = " ".join(p for p in [profile.first_name, profile.last_name] if p) if profile else None
     return UserResponse(
+        display_name=display_name or None,
         id=current_user.id,
         phone_e164=current_user.phone_e164,
         email=current_user.email,

@@ -66,3 +66,16 @@ export function validateBooking(d: BookingDraft): Record<string, string> {
 }
 export const isValidBooking = (d: BookingDraft): boolean =>
   Object.keys(validateBooking(d)).length === 0;
+
+/** Earliest booking step (0 Pickup, 1 Dropoff, 2 Package, 3 Quote) holding an error. */
+export function bookingErrorStep(errors: Record<string, string>): number {
+  const stepOf: Record<string, number> = {
+    senderName: 0, senderPhone: 0, pickupAddress: 0, pickupLandmark: 0,
+    recipientName: 1, recipientPhone: 1, dropoffAddress: 1,
+    dropoffLandmark: 1, ghanaPostGps: 1,
+    description: 2, weightKg: 2, declaredValue: 2, prohibitedAttested: 2,
+    codAmount: 3,
+  };
+  const steps = Object.keys(errors).map((k) => stepOf[k] ?? 3);
+  return steps.length ? Math.min(...steps) : 3;
+}

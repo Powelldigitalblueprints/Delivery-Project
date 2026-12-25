@@ -3,11 +3,17 @@ import type {
   TokenResponse, YenkoPaApi,
 } from "./types";
 import { quoteBreakdown } from "../lib/pricing";
+import { AUTH_CHANGED_EVENT } from "../lib/auth";
 
 const TOKEN_KEY = "yenkopa.access_token";
 export const getAccessToken = () => localStorage.getItem(TOKEN_KEY);
-export const setAccessToken = (t: string | null) =>
-  t ? localStorage.setItem(TOKEN_KEY, t) : localStorage.removeItem(TOKEN_KEY);
+export const setAccessToken = (t: string | null) => {
+  if (t) localStorage.setItem(TOKEN_KEY, t);
+  else localStorage.removeItem(TOKEN_KEY);
+  // Layout header listens for this so Sign in <-> account updates without reload.
+  if (typeof window !== "undefined")
+    window.dispatchEvent(new Event(AUTH_CHANGED_EVENT));
+};
 
 export class ApiError extends Error {
   /** Stable backend machine code, e.g. CODE_LOCKED, OFFER_EXPIRED. */
@@ -42,6 +48,9 @@ export function createLiveApi(baseUrl: string): YenkoPaApi {
           : body?.detail?.detail ?? detail;
         code = typeof body?.detail?.code === "string" ? body.detail.code : null;
       } catch { /* keep default */ }
+      // Expired/rejected session: drop the stale token so the header and
+      // pages stop pretending the user is signed in.
+      if (res.status === 401) setAccessToken(null);
       throw new ApiError(res.status, detail, code);
     }
     return (await res.json()) as T;
@@ -51,7 +60,8 @@ export function createLiveApi(baseUrl: string): YenkoPaApi {
 
   return {
     mode: "live",
-    register: (phone, password) => post("/auth/register", { phone, password }),
+    register: (phone, password, fullName) => post("/auth/register", { phone, password, full_name: fullName }),
+    updateProfileName: (fullName: string) => call("/customers/me", { method: "PATCH", body: JSON.stringify({ first_name: fullName.trim().split(/\s+/)[0], last_name: fullName.trim().split(/\s+/).slice(1).join(" ") || null }) }),
     verifyPhone: (phone, code) => post("/auth/verify-phone", { phone, code }),
     async login(phone, password) {
       const tokens = await post<TokenResponse>("/auth/login", { phone, password });
