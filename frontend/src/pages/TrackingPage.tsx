@@ -89,7 +89,7 @@ function TrackingScreen({ load, shareToken, audience }: {
     <main className="wrap"><section className="card">
       <h2>This tracking link is not available</h2>
       <p>It may have expired or been replaced. Ask the sender for a fresh link,
-        or contact YenkoPa support. No delivery details are shown here.</p>
+        or contact YENKOPA support. No delivery details are shown here.</p>
     </section></main>
   );
   if (!data) return <main className="wrap"><p className="hint">Loading your delivery…</p></main>;
