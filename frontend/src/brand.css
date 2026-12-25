@@ -108,3 +108,59 @@ input:focus, select:focus, textarea:focus {
   html { scroll-behavior: auto; }
   *, *::before, *::after { transition-duration: .01ms !important; animation-duration: .01ms !important; }
 }
+
+/* YENKOPA application screens */
+.wrap > h1 { letter-spacing: -.045em; font-size: clamp(1.8rem, 4vw, 2.6rem); }
+.wrap > .hero:not(.home-hero) { padding: clamp(1.4rem, 3vw, 2.2rem); }
+.wrap > .hero:not(.home-hero) h1 { font-size: clamp(1.7rem, 3.5vw, 2.45rem); }
+.steps { position: relative; gap: .45rem; padding: .25rem 0 .8rem; }
+.step { border: 1px solid var(--yk-border); background: #fff; color: var(--yk-muted); padding: .55rem .85rem; }
+.step.on { background: var(--yk-forest); border-color: var(--yk-forest); color: white; }
+.card { margin: .85rem 0 1.1rem; }
+.card > h2 { font-size: 1.25rem; }
+.card > h3 { font-size: 1.05rem; }
+.card p { line-height: 1.6; }
+.card .row { row-gap: .7rem; }
+.card table { font-size: .94rem; }
+.card td, .card th { padding: .75rem .55rem; border-color: var(--yk-border); }
+.card th { color: var(--yk-muted); font-size: .78rem; letter-spacing: .06em; text-transform: uppercase; }
+.card .btn { margin-top: .25rem; }
+.btn.ghost { background: white; color: var(--yk-forest); border: 1px solid #cbd9d1; box-shadow: none; }
+.btn.danger { background: #a83b32; color: white; }
+.warn, .ok { border-radius: 15px; padding: 1rem 1.1rem; line-height: 1.55; }
+.warn { background: #fff7e6; border: 1px solid #efd7a5; color: #624815; }
+.ok { background: #edf6ed; border: 1px solid #c9dfcc; color: #174b36; }
+.err { color: #a8322b; }
+.hint { line-height: 1.55; }
+.pin { background: #f5f7ed; border-color: var(--yk-lime); color: var(--yk-forest); border-radius: 18px; }
+.pill { padding: .3rem .7rem; }
+.timeline li { padding-top: .85rem; padding-bottom: .85rem; }
+.map-fallback { background: #eef2ec; border-color: #cbd9d1; border-radius: 18px; }
+.pin-tab { border-radius: 14px; }
+.pin-tab.on { background: #eef5df; border-color: var(--yk-forest); }
+.capbar { background: #e8eee9; border: 0; height: 12px; }
+.capbar>div { background: var(--yk-forest); }
+.admin-map { border-radius: 20px; border-color: var(--yk-border); overflow: hidden; }
+.tabbtn { border-radius: 999px; padding: .65rem .9rem; background: #eef2ec; color: var(--yk-forest); margin: .2rem; font-weight: 700; }
+.tabbtn[aria-selected="true"], .tabbtn.active { background: var(--yk-forest); color: white; }
+.wrap .card .row > input, .wrap .card .row > select { flex: 1 1 180px; min-width: 0; }
+.wrap .card input[type="file"] { padding: .55rem; background: #f8faf7; }
+.wrap .card label { color: #34483f; margin-top: 1rem; }
+.wrap .card input, .wrap .card select, .wrap .card textarea { width: 100%; }
+.wrap .card button:focus-visible, .wrap a:focus-visible, .topbar a:focus-visible {
+  outline: 3px solid var(--yk-lime); outline-offset: 3px;
+}
+.topbar button:focus-visible { outline: 3px solid var(--yk-lime); outline-offset: 3px; }
+@media (max-width: 720px) {
+  .wrap { padding-left: .85rem; padding-right: .85rem; }
+  .steps { overflow-x: auto; flex-wrap: nowrap; padding-bottom: .9rem; }
+  .step { flex: 0 0 auto; }
+  .admin-map { height: 300px; }
+  .card { padding: 1rem; }
+  .wrap .card .row > .btn { flex: 1 1 100%; }
+  .wrap .card table { display: block; max-width: 100%; overflow-x: auto; }
+}
+@media (max-width: 420px) {
+  .hero:not(.home-hero) { margin-left: -.1rem; margin-right: -.1rem; }
+  .pin { font-size: 1.9rem; letter-spacing: .25rem; }
+}
