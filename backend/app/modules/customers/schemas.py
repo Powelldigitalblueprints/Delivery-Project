@@ -95,6 +95,12 @@ class AddressUpdate(BaseModel):
     delivery_instructions: str | None = Field(default=None, max_length=2000)
     is_default: bool | None = None
 
+    @model_validator(mode="after")
+    def is_default_cannot_be_null(self):
+        if "is_default" in self.model_fields_set and self.is_default is None:
+            raise ValueError("is_default cannot be null")
+        return self
+
     @field_validator("country_code")
     @classmethod
     def normalize_country_code(cls, value: str | None) -> str:

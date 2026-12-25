@@ -138,16 +138,16 @@ export function createLiveApi(baseUrl: string): YenkoPaApi {
         "Per-job earnings history is not available from the backend yet.",
         "EARNINGS_HISTORY_NOT_AVAILABLE");
     },
-    async uploadProofPhoto(fileName) {
+    async uploadProofPhoto(file) {
       // Presign contract is live; backend fails closed 501
       // STORAGE_NOT_CONFIGURED until a storage provider is set up.
       const presigned = await post<{ storage_key: string; upload_url: string;
         method: string; headers: Record<string, string> }>(
         "/uploads/presign",
-        { purpose: "PROOF_PHOTO", filename: fileName,
-          mime_type: "image/jpeg" });
+        { purpose: "PROOF_PHOTO", filename: file.name,
+          mime_type: file.type || "application/octet-stream" });
       const put = await fetch(presigned.upload_url, {
-        method: presigned.method, headers: presigned.headers });
+        method: presigned.method, headers: presigned.headers, body: file });
       if (!put.ok) throw new ApiError(put.status,
         "Photo upload failed — try again on a better connection.");
       return presigned.storage_key;

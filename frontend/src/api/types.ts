@@ -259,7 +259,7 @@ export interface YenkoPaApi extends AdminApi {
   getEarningsHistory(): Promise<EarningsHistoryEntry[]>;
   /** POST /uploads/presign — 501 STORAGE_NOT_CONFIGURED until a
    *  private storage provider is configured (fail closed). */
-  uploadProofPhoto(fileName: string): Promise<string>;
+  uploadProofPhoto(file: File): Promise<string>;
   /* F5 Bachs */
   getPaymentConfig(): Promise<PaymentConfigResponse>;
   createPrepaidIntent(orderId: string): Promise<PaymentIntentResponse>;

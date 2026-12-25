@@ -616,7 +616,7 @@ function CompleteForm(props: {
             const f = e.target.files?.[0];
             if (!f) return;
             setPhotoName(f.name); setError("");
-            try { setPhotoKey(await api.uploadProofPhoto(f.name)); }
+            try { setPhotoKey(await api.uploadProofPhoto(f)); }
             catch (err) { setPhotoKey(null); setError(errMsg(err)); }
           }} /></label>
         {photoKey && <p className="hint">Photo ready{isMock ? " (SAMPLE key)" : ""}: {photoName}</p>}
@@ -793,8 +793,8 @@ function Onboarding(props: {
       <form onSubmit={(e) => {
         e.preventDefault();
         props.run(async () => {
-          const key = docKey.trim()
-            || await api.uploadProofPhoto(docName || "document.jpg");
+          const key = docKey.trim();
+          if (!key) throw new Error("Document upload needs a storage key until file upload is configured — ask ops.");
           await api.submitDocument({
             document_type: docType, storage_key: key,
             original_filename: docName || "document.jpg",
