@@ -29,7 +29,7 @@ export default function AuthPage() {
   return (
     <main className="wrap">
       <section className="card" style={{ maxWidth: 480, margin: "2rem auto" }}>
-        <h2>{mode === "otp" ? "Enter the SMS code" : mode === "register" ? "Create your YenkoPa account" : "Welcome back"}</h2>
+        <h2>{mode === "otp" ? "Enter the SMS code" : mode === "register" ? "Create your YENKOPA account" : "Welcome back"}</h2>
         <p className="hint">Your phone number is your account. We send a 6-digit code by SMS to verify it.</p>
         {API_MODE === "mock" && <div className="warn">SAMPLE MODE: use OTP <strong>123456</strong>. No SMS is sent.</div>}
         {msg && <div className="warn" role="alert">{msg}</div>}
