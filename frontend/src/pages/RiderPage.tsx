@@ -236,7 +236,11 @@ export default function RiderPage() {
       <section className="card">
         <div className="row" style={{ justifyContent: "space-between" }}>
           <div>
-            <strong>{online ? "Online — receiving offers" : "Offline"}</strong>
+            <strong>{online
+              ? (vehicles.some((v) => v.is_active)
+                  ? "Online — receiving offers"
+                  : "Online — NOT receiving offers")
+              : "Offline"}</strong>
             <div className="hint">
               {profile ? `${profile.first_name} ${profile.last_name} · ${profile.status}`
                 : "Rider profile loading…"}
@@ -251,6 +255,11 @@ export default function RiderPage() {
             disabled={busy || Boolean(job)}
             aria-label={online ? "Go offline" : "Go online"} aria-pressed={online} />
         </div>
+        {online && !vehicles.some((v) => v.is_active) &&
+          <div className="warn" role="alert">
+            <strong>No active vehicle.</strong> Dispatch only offers work to
+            riders with an active vehicle — add one below, or offers will
+            never arrive however long you stay online.</div>}
         {stale && <div className="warn" role="alert">
           <strong>Location stale{fixAge != null ? ` (${fixAge}s)` : ""}.</strong>{" "}
           Offers need a fix ≤60s old. Check GPS/permission, keep screen on.</div>}

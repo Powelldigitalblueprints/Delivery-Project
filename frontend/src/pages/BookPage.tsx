@@ -143,8 +143,10 @@ export default function BookPage() {
     finally { setBusy(false); }
   }
   function onPinChange(pin: PinId, pos: LatLng) {
-    if (pin === "pickup") { set("pickupLat", pos.latitude); set("pickupLng", pos.longitude); }
-    else { set("dropoffLat", pos.latitude); set("dropoffLng", pos.longitude); }
+    // A moved pin is no longer the preset area: label it honestly so an
+    // order never reads "Osu" when its coordinates are somewhere else.
+    if (pin === "pickup") { set("pickupLat", pos.latitude); set("pickupLng", pos.longitude); set("pickupArea", "Custom pin"); }
+    else { set("dropoffLat", pos.latitude); set("dropoffLng", pos.longitude); set("dropoffArea", "Custom pin"); }
   }
   function onActivePinChange(pin: PinId) {
     setActivePin(pin);
@@ -163,6 +165,8 @@ export default function BookPage() {
         if (which === "pickup") { set("pickupArea", p.area); set("pickupLat", p.latitude); set("pickupLng", p.longitude); }
         else { set("dropoffArea", p.area); set("dropoffLat", p.latitude); set("dropoffLng", p.longitude); }
       }}>
+      {(which === "pickup" ? d.pickupArea : d.dropoffArea) === "Custom pin" &&
+        <option value="Custom pin">Custom pin (map / my location)</option>}
       {PRESET_PLACES.map((p) => <option key={p.area} value={p.area}>{p.label}</option>)}
     </select>
   );
