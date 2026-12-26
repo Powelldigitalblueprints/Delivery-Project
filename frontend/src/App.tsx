@@ -11,6 +11,7 @@ const SenderTrackingPage = lazy(() =>
 import OrdersPage from "./pages/OrdersPage";
 const AdminPage = lazy(() => import("./pages/AdminPage"));
 import RiderPage from "./pages/RiderPage";
+import AdminRoute from "./components/AdminRoute";
 
 function HomePage() {
   return (
@@ -94,7 +95,7 @@ export default function App() {
           <Suspense fallback={<main className="wrap"><p className="hint">Loading tracking…</p></main>}>
             <TrackingPage /></Suspense>} />
         <Route path="/rider" element={<RiderPage />} />
-        <Route path="/admin" element={<Suspense fallback={<main className="wrap"><p className="hint">Loading admin…</p></main>}><AdminPage /></Suspense>} />
+        <Route path="/admin" element={<AdminRoute><Suspense fallback={<main className="wrap"><p className="hint">Loading admin…</p></main>}><AdminPage /></Suspense></AdminRoute>} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
     </Routes>
