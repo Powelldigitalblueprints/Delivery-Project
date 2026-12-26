@@ -203,9 +203,13 @@ export default function AdminPage() {
                   diagnostics to show.</p>}
               {monitor?.diagnostics.map((d) => (
                 <div key={d.taskId}>
-                  <h3>{d.reference ?? d.taskId} — why no offer?</h3>
+                  <h3>{d.reference ?? d.taskId} — why no offer?
+                    {d.pickupArea ? ` (pickup: ${d.pickupArea})` : ""}</h3>
+                  <p className="hint">Distance below is rider → pickup
+                    (dispatch ring), not the pickup → dropoff trip.</p>
                   <table><thead><tr><th>Rider</th><th>Verdict</th>
-                    <th>Location age</th><th>Distance</th></tr></thead>
+                    <th>Location age</th><th>GPS accuracy</th>
+                    <th>Rider → pickup</th></tr></thead>
                   <tbody>
                     {d.riders.map((r) => <tr key={r.riderId}>
                       <td>{r.riderName}</td>
@@ -214,6 +218,8 @@ export default function AdminPage() {
                         : r.reasons.join("; ")}</td>
                       <td>{r.locationAgeSeconds === null ? "—"
                         : `${r.locationAgeSeconds}s`}</td>
+                      <td>{r.locationAccuracyM === null ? "—"
+                        : `±${r.locationAccuracyM} m`}</td>
                       <td>{r.distanceToPickupM === null ? "—"
                         : `${(r.distanceToPickupM / 1000).toFixed(1)} km`}</td>
                     </tr>)}

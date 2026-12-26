@@ -5,6 +5,7 @@
  * state for routes, ETAs and stale rider positions.
  */
 import { haversineM, PRICING, type LatLng } from "./pricing";
+import { PRESET_PLACES } from "./geofence";
 
 export type { LatLng };
 
@@ -151,3 +152,57 @@ export const formatCoords = (p: LatLng): string =>
 
 export const formatDistanceKm = (distanceM: number): string =>
   distanceM < 1000 ? `${Math.round(distanceM)} m` : `${(distanceM / 1000).toFixed(1)} km`;
+
+
+/** Rider GPS quality gate (2026-12-26 PD-EMGDF7: a wrong/IP fix put the
+ * rider 208 km from pickup and silently blocked offers). Fixes worse
+ * than this are not posted; the rider is told why and can set a manual
+ * pin instead. Configurable per call for tests / future env wiring. */
+export const MAX_FIX_ACCURACY_M = 1000;
+
+/** Ghana bounding box (generous): lat 4.5–11.2, lng −3.3–1.3. A fix
+ * outside it is a wrong-location browser/IP fix, never a real rider. */
+export const GHANA_BOUNDS = {
+  minLatitude: 4.5, maxLatitude: 11.2,
+  minLongitude: -3.3, maxLongitude: 1.3,
+} as const;
+
+export function isInGhana(p: LatLng): boolean {
+  return Number.isFinite(p.latitude) && Number.isFinite(p.longitude)
+    && p.latitude >= GHANA_BOUNDS.minLatitude
+    && p.latitude <= GHANA_BOUNDS.maxLatitude
+    && p.longitude >= GHANA_BOUNDS.minLongitude
+    && p.longitude <= GHANA_BOUNDS.maxLongitude;
+}
+
+export interface FixAssessment { ok: boolean; reason: string | null }
+
+export function assessFix(
+  fix: LatLng & { accuracyM?: number | null },
+  maxAccuracyM: number = MAX_FIX_ACCURACY_M,
+): FixAssessment {
+  if (!isInGhana(fix))
+    return { ok: false, reason:
+      "GPS fix is outside Ghana — your browser is reporting a wrong " +
+      "location. It was not sent. Allow precise location, or set your " +
+      "pin manually below." };
+  if (fix.accuracyM != null && fix.accuracyM > maxAccuracyM)
+    return { ok: false, reason:
+      `GPS accuracy is ±${Math.round(fix.accuracyM)} m (needs ` +
+      `≤${maxAccuracyM} m) — fix not sent, it would put you in the ` +
+      "wrong place for offers. Move outdoors / allow precise location, " +
+      "or set your pin manually below." };
+  return { ok: true, reason: null };
+}
+
+/** Coarse area label: nearest preset place, with distance. Display only. */
+export function nearestPresetArea(p: LatLng):
+  { area: string; distanceM: number } {
+  let best: (typeof PRESET_PLACES)[number] = PRESET_PLACES[0];
+  let bestM = Infinity;
+  for (const place of PRESET_PLACES) {
+    const d = haversineM(p, place);
+    if (d < bestM) { bestM = d; best = place; }
+  }
+  return { area: best.area, distanceM: Math.round(bestM) };
+}

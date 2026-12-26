@@ -134,7 +134,8 @@ export default function PinDropPanel(props: PinDropPanelProps) {
         </p>
       )}
       <div className="map-meta" aria-live="polite">
-        <span className="pill">{formatDistanceKm(props.distanceM)} by road (est.)</span>
+        <span className="pill">Pickup → dropoff: {formatDistanceKm(props.distanceM)} by road (est.)</span>
+        <span className="pill grey">Rider → pickup distance is known only after a rider is assigned</span>
         <span className="pill">Delivery fee {ghs(props.deliveryFeePesewas)}</span>
         <span className="pill grey">ETA {props.etaMinMinutes}–{props.etaMaxMinutes} min</span>
         <span className={`pill ${pickupIn && dropoffIn ? "" : "amber"}`}>

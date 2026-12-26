@@ -22,10 +22,14 @@ export interface MapViewProps {
   dropoff?: LatLng | null;
   rider?: LatLng | null;
   riderStale?: boolean;
+  /** GPS accuracy radius (m) drawn around the rider pin. */
+  riderAccuracyM?: number | null;
   /** Pin that a map tap moves (booking). Null = read-only (tracking). */
   activePin?: PinId | null;
   onPinChange?: (pin: PinId, position: LatLng) => void;
   onPinSelect?: (pin: PinId) => void;
+  /** Manual rider pin (pilot fallback when GPS is wrong): tap/drag moves R. */
+  onRiderPinChange?: (position: LatLng) => void;
   showZone?: boolean;
   showRoute?: boolean;
   heightPx?: number;
@@ -71,14 +75,16 @@ export default function MapView(props: MapViewProps) {
     layersRef.current = L.layerGroup().addTo(map);
     map.on("click", (e: L.LeafletMouseEvent) => {
       const p = propsRef.current;
-      if (p.activePin && p.onPinChange)
+      if (p.onRiderPinChange)
+        p.onRiderPinChange({ latitude: e.latlng.lat, longitude: e.latlng.lng });
+      else if (p.activePin && p.onPinChange)
         p.onPinChange(p.activePin, { latitude: e.latlng.lat, longitude: e.latlng.lng });
     });
     mapRef.current = map;
     return () => { map.remove(); mapRef.current = null; layersRef.current = null; fittedRef.current = false; };
   }, []);
 
-  const { pickup, dropoff, rider, riderStale, activePin, showZone, showRoute } = props;
+  const { pickup, dropoff, rider, riderStale, riderAccuracyM, activePin, showZone, showRoute } = props;
   useEffect(() => {
     const map = mapRef.current;
     const layers = layersRef.current;
@@ -100,7 +106,9 @@ export default function MapView(props: MapViewProps) {
     const addPin = (kind: PinId | "rider", pos: LatLng | null | undefined,
       title: string, stale = false) => {
       if (!pos) return;
-      const draggable = kind !== "rider" && !!propsRef.current.onPinChange;
+      const draggable = kind === "rider"
+        ? !!propsRef.current.onRiderPinChange
+        : !!propsRef.current.onPinChange;
       const marker = L.marker([pos.latitude, pos.longitude], {
         icon: pinIcon(kind, activePin === kind, stale),
         draggable, title, keyboard: true,
@@ -113,10 +121,21 @@ export default function MapView(props: MapViewProps) {
           const ll = marker.getLatLng();
           propsRef.current.onPinChange?.(kind, { latitude: ll.lat, longitude: ll.lng });
         });
+      } else if (propsRef.current.onRiderPinChange) {
+        marker.on("dragend", () => {
+          const ll = marker.getLatLng();
+          propsRef.current.onRiderPinChange?.(
+            { latitude: ll.lat, longitude: ll.lng });
+        });
       }
     };
     addPin("pickup", pickup, "Pickup (P)");
     addPin("dropoff", dropoff, "Dropoff (D)");
+    if (rider && riderAccuracyM != null && riderAccuracyM > 0)
+      L.circle([rider.latitude, rider.longitude], {
+        radius: riderAccuracyM, color: "#b45309", weight: 1,
+        fillColor: "#b45309", fillOpacity: 0.12,
+      }).addTo(layers);
     addPin("rider", rider, riderStale ? "Rider (R) — signal delayed" : "Rider (R)", riderStale);
 
     // Fit once when we first have something to frame; never yank the view
@@ -132,7 +151,7 @@ export default function MapView(props: MapViewProps) {
         fittedRef.current = true;
       }
     }
-  }, [pickup, dropoff, rider, riderStale, activePin, showZone, showRoute]);
+  }, [pickup, dropoff, rider, riderStale, riderAccuracyM, activePin, showZone, showRoute, props.onRiderPinChange]);
 
   const recentre = () => {
     const map = mapRef.current;

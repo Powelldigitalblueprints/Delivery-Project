@@ -334,6 +334,7 @@ def dispatch_monitor(
         .limit(20)
     ).all()
     references: dict[UUID, str | None] = {}
+    pickup_areas: dict[UUID, str | None] = {}
     order_ids = [t.source_id for t in searching_rows if t.source_id]
     if order_ids:
         orders = {
@@ -342,13 +343,26 @@ def dispatch_monitor(
                 select(CourierOrder).where(CourierOrder.id.in_(order_ids))
             ).all()
         }
+        quotes = {
+            q.id: q
+            for q in db.scalars(
+                select(CourierQuote).where(
+                    CourierQuote.id.in_(
+                        [o.quote_id for o in orders.values()]
+                    )
+                )
+            ).all()
+        } if orders else {}
         for task in searching_rows:
             order = orders.get(task.source_id) if task.source_id else None
             references[task.id] = order.reference if order else None
+            quote = quotes.get(order.quote_id) if order else None
+            pickup_areas[task.id] = quote.pickup_area if quote else None
     diagnostics = [
         {
             "task_id": task.id,
             "reference": references.get(task.id),
+            "pickup_area": pickup_areas.get(task.id),
             "searching_started_at": _aware(task.searching_started_at),
             "riders": eligibility_diagnostics(
                 db, task, config=config, now=now

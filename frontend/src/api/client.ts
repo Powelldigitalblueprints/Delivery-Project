@@ -202,12 +202,14 @@ export function createLiveApi(baseUrl: string): YenkoPaApi {
         liveOffers: raw.live_offers,
         diagnostics: (raw.diagnostics ?? []).map((d: any) => ({
           taskId: d.task_id, reference: d.reference,
+          pickupArea: d.pickup_area ?? null,
           searchingStartedAt: d.searching_started_at,
           riders: d.riders.map((r: any) => ({
             riderId: r.rider_id, riderName: r.rider_name,
             eligible: r.eligible, isReoffer: r.is_reoffer,
             reasons: r.reasons, isOnline: r.is_online,
             locationAgeSeconds: r.location_age_seconds,
+            locationAccuracyM: r.location_accuracy_m ?? null,
             distanceToPickupM: r.distance_to_pickup_m })),
         })),
       };

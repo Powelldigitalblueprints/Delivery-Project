@@ -233,12 +233,14 @@ class RiderEligibilityResponse(BaseModel):
     reasons: list[str]
     is_online: bool
     location_age_seconds: int | None
+    location_accuracy_m: int | None = None
     distance_to_pickup_m: int | None
 
 
 class TaskDiagnosticsResponse(BaseModel):
     task_id: UUID
     reference: str | None
+    pickup_area: str | None = None
     searching_started_at: datetime | None
     riders: list[RiderEligibilityResponse]
 
