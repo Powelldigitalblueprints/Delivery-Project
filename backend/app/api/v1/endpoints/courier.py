@@ -14,6 +14,7 @@ from app.core.database import get_db
 from app.modules.courier.models import CourierOrder, CourierQuote
 from app.modules.courier.pricing import PricingConfig
 from app.modules.courier.schemas import (
+    CodeReissueResponse,
     CourierOrderConfirm,
     CourierOrderResponse,
     CourierQuoteCreate,
@@ -25,6 +26,7 @@ from app.modules.courier.service import (
     create_quote,
     get_owned_order,
     list_owned_orders,
+    reissue_codes,
 )
 from app.modules.deliveries.models import DeliveryTask
 from app.modules.dispatch.service import DispatchConfig, ensure_offer
@@ -98,6 +100,7 @@ def _order_response(
         tracking_url=tracking_url,
         confirmed_at=order.confirmed_at,
         created_at=order.created_at,
+        codes_reissue_count=order.codes_reissue_count,
     )
 
 
@@ -208,3 +211,51 @@ def get_courier_order(
     except CourierError as error:
         raise _raise(error) from error
     return _order_response(order, quote)
+
+
+@router.post(
+    "/orders/{order_id}/reissue-codes", response_model=CodeReissueResponse
+)
+def reissue_order_codes(
+    order_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> CodeReissueResponse:
+    """Sender-only: new pickup code + delivery PIN, shown once.
+
+    Old codes stop working immediately; recipient is SMS'd the new PIN
+    when SMS is configured. Rate-limited per order in the service.
+    """
+    settings = get_settings()
+    pepper = settings.delivery_code_pepper or settings.otp_pepper
+    if not pepper:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "CODE_PEPPER_NOT_CONFIGURED",
+                "detail": "Delivery codes are temporarily unavailable",
+            },
+        )
+    try:
+        result = reissue_codes(
+            db,
+            customer=current_user,
+            order_id=order_id,
+            pepper=pepper,
+            sms_encryption_key=settings.notification_encryption_key,
+            max_reissues=settings.courier_code_reissue_max,
+            cooldown_seconds=settings.courier_code_reissue_cooldown_seconds,
+        )
+    except CourierError as error:
+        db.rollback()
+        raise _raise(error) from error
+    db.commit()
+    return CodeReissueResponse(
+        order_id=result.order.id,
+        reference=result.order.reference,
+        pickup_code=result.pickup_code,
+        delivery_pin=result.delivery_pin,
+        codes_reissue_count=result.order.codes_reissue_count,
+        reissues_remaining=result.reissues_remaining,
+        pin_sms_enqueued=result.pin_sms_enqueued,
+    )

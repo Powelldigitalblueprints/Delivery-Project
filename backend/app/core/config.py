@@ -49,6 +49,10 @@ class Settings(BaseSettings):
     # Pepper for hashing pickup codes / delivery PINs. Falls back to
     # otp_pepper when unset; confirm refuses to run without either.
     delivery_code_pepper: str | None = None
+    # Sender code reissue (lost pickup code / delivery PIN): capped per
+    # order with a cooldown so codes cannot be brute-force cycled.
+    courier_code_reissue_max: int = 3
+    courier_code_reissue_cooldown_seconds: int = 60
 
     # Dispatch (slice 4, decision D5 settled 2026-12-23): sequential
     # offers, 25-second offer expiry, search rings widening 2/4/7 km,

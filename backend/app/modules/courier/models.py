@@ -290,6 +290,13 @@ class CourierOrder(Base):
     pin_sms_enqueued: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=text("false")
     )
+    # Sender-authenticated code reissue (migration 0015): rate-limit state.
+    codes_reissue_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0"
+    )
+    codes_reissued_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
     confirm_idempotency_key: Mapped[str | None] = mapped_column(String(120))
     confirmed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     created_at: Mapped[datetime] = mapped_column(

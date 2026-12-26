@@ -88,6 +88,8 @@ export function createLiveApi(baseUrl: string): YenkoPaApi {
     confirmOrder: (quoteId, idempotencyKey) =>
       post("/courier/orders", { quote_id: quoteId }, { "Idempotency-Key": idempotencyKey }),
     listOrders: () => call("/courier/orders"),
+    reissueCodes: (orderId) =>
+      post(`/courier/orders/${encodeURIComponent(orderId)}/reissue-codes`, {}),
     getTracking: (token) => call(`/track/${encodeURIComponent(token)}`),
     getSenderTracking: (orderId) =>
       call(`/courier/orders/${encodeURIComponent(orderId)}/tracking`),
