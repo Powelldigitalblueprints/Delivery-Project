@@ -285,8 +285,9 @@ export default function BookPage() {
             <option value="RECIPIENT">Recipient (at the door)</option>
             <option value="SENDER">Sender (prepaid separately)</option></select></>}
         <table aria-label="Price breakdown"><tbody>
-          <tr><td>Distance (est.)</td><td>{(estimate.distanceM / 1000).toFixed(1)} km</td></tr>
+          <tr><td>Pickup → dropoff distance (est.)</td><td>{(estimate.distanceM / 1000).toFixed(1)} km</td></tr>
           <tr><td>Delivery fee</td><td>{ghs(estimate.deliveryFeePesewas)}</td></tr>
+          <tr><td>Rider → pickup</td><td>Known after rider assigned</td></tr>
           <tr><td>ETA</td><td>{estimate.etaMinMinutes}–{estimate.etaMaxMinutes} min</td></tr>
           {estimate.codFeePesewas > 0 && <tr><td>Cash COD fee</td><td>{ghs(estimate.codFeePesewas)}</td></tr>}
           {estimate.codMomoSenderFeePesewas > 0 &&

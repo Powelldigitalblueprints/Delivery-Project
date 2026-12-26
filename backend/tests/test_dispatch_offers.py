@@ -84,6 +84,7 @@ def _rider(
     vehicle: bool = True,
     vehicle_active: bool = True,
     idle_since: datetime | None = None,
+    accuracy_m: int | None = 20,
 ) -> RiderProfile:
     global _phone_seq
     _phone_seq += 1
@@ -131,6 +132,7 @@ def _rider(
             last_latitude=Decimal(str(PICKUP_LAT + km_north * 0.009)),
             last_longitude=Decimal(str(PICKUP_LNG)),
             last_location_at=NOW - timedelta(seconds=location_age_seconds),
+            last_accuracy_m=accuracy_m,
             created_at=NOW,
             updated_at=NOW,
         )
@@ -691,6 +693,7 @@ def test_eligibility_diagnostics_names_each_blocking_reason(db: Session) -> None
     stale = _rider(db, km_north=0.5, location_age_seconds=112)
     offline = _rider(db, km_north=0.5, online=False)
     far = _rider(db, km_north=20.0)
+    vague = _rider(db, km_north=0.5, accuracy_m=2500)
     ok = _rider(db, km_north=0.5)
     task = _searching_task(db)
     rows = {r["rider_id"]: r for r in eligibility_diagnostics(
@@ -702,3 +705,6 @@ def test_eligibility_diagnostics_names_each_blocking_reason(db: Session) -> None
     assert "Offline" in rows[offline.id]["reasons"]
     assert any("Too far" in x for x in rows[far.id]["reasons"])
     assert rows[far.id]["distance_to_pickup_m"] > 7000
+    assert rows[vague.id]["location_accuracy_m"] == 2500
+    assert any("accuracy" in x for x in rows[vague.id]["reasons"])
+    assert rows[ok.id]["location_accuracy_m"] == 20

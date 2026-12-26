@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import {
   api, ApiError, type EarningsHistoryEntry, type JobResponse,
   type OfferResponse, type RiderDocumentResponse, type RiderDocumentType,
@@ -15,6 +15,17 @@ import {
   offerSecondsLeft, osmDirectionsUrl, parseCodeAttempt, summariseEarnings,
   validateUnableToDeliver, validateWithoutPin,
 } from "../lib/rider";
+import {
+  assessFix, formatCoords, formatDistanceKm, nearestPresetArea,
+  type LatLng,
+} from "../lib/geo";
+import { PRESET_PLACES } from "../lib/geofence";
+
+const MapView = lazy(() => import("../components/map/MapView"));
+
+interface RiderFix extends LatLng {
+  accuracyM: number | null; at: number; source: "GPS" | "MANUAL" | "SAMPLE";
+}
 
 const TASK_KEY = "yenkopa.rider_task_id";
 const isMock = api.mode === "mock";
@@ -43,6 +54,10 @@ export default function RiderPage() {
   const [msg, setMsg] = useState("");
   const [busy, setBusy] = useState(false);
   const [lastFixAt, setLastFixAt] = useState<number | null>(null);
+  const [fix, setFix] = useState<RiderFix | null>(null);
+  const [manualPin, setManualPin] = useState<LatLng | null>(null);
+  const manualRef = useRef<LatLng | null>(null);
+  manualRef.current = manualPin;
   const [fixError, setFixError] = useState("");
   const [nowMs, setNowMs] = useState(Date.now());
   const [arrivedDropoffAt, setArrivedDropoffAt] = useState<number | null>(null);
@@ -124,41 +139,74 @@ export default function RiderPage() {
     }
   }, [offer, nowMs]);
 
-  /* Location heartbeat every 15s (must stay <=60s old) while online/job */
+  /* Location: high-accuracy watchPosition while online/job. Bad fixes
+     (accuracy >1000m or outside Ghana — PD-EMGDF7 wrong/IP fix) are
+     rejected with a visible reason, never posted. Manual pin fallback
+     (labelled MANUAL) posts instead while set. Posts throttled to the
+     15s heartbeat; fix must stay <=60s old for offers. */
   useEffect(() => {
     if (!online && !job) return;
     let stop = false;
-    const beat = async () => {
-      if (isMock) {
-        try {
-          await api.postLocation(5.556, -0.182, 18); // SAMPLE Osu fix
-          if (!stop) { setLastFixAt(Date.now()); setFixError(""); }
-        } catch { /* sample */ }
+    let lastPostAt = 0;
+    const post = async (f: RiderFix) => {
+      await api.postLocation(f.latitude, f.longitude, f.accuracyM);
+      if (!stop) { setFix(f); setLastFixAt(f.at); setFixError(""); }
+    };
+    const maybePost = (f: RiderFix) => {
+      const now = Date.now();
+      if (now - lastPostAt < RIDER_RULES.heartbeatSeconds * 1000) {
+        if (!stop) setFix(f); // pin/age display stays live between posts
         return;
       }
-      if (!navigator.geolocation) {
-        setFixError("This device/browser has no GPS location."); return;
-      }
-      navigator.geolocation.getCurrentPosition(
-        async (pos) => {
-          try {
-            await api.postLocation(pos.coords.latitude, pos.coords.longitude,
-              pos.coords.accuracy ? Math.round(pos.coords.accuracy) : null);
-            if (!stop) { setLastFixAt(Date.now()); setFixError(""); }
-          } catch (e) { if (!stop) setFixError(errMsg(e)); }
-        },
-        () => { if (!stop) setFixError(
-          "Location permission off / no GPS fix — no offers until location is fresh (≤60s)."); },
-        { enableHighAccuracy: true, timeout: 10000, maximumAge: 5000 },
-      );
+      lastPostAt = now;
+      post(f).catch((e) => { if (!stop) setFixError(errMsg(e)); });
     };
-    beat();
-    const id = setInterval(beat, RIDER_RULES.heartbeatSeconds * 1000);
     let wake: { release: () => Promise<void> } | null = null;
     (navigator as unknown as { wakeLock?: { request: (t: string) =>
       Promise<{ release: () => Promise<void> }> } }).wakeLock
       ?.request("screen").then((w) => { wake = w; }).catch(() => {});
-    return () => { stop = true; clearInterval(id); wake?.release().catch(() => {}); };
+
+    if (isMock) {
+      const beat = () => maybePost({ latitude: 5.556, longitude: -0.182,
+        accuracyM: 18, at: Date.now(), source: "SAMPLE" });
+      beat();
+      const id = setInterval(beat, RIDER_RULES.heartbeatSeconds * 1000);
+      return () => { stop = true; clearInterval(id);
+        wake?.release().catch(() => {}); };
+    }
+    if (!navigator.geolocation) {
+      setFixError("This device/browser has no GPS location — set your pin manually below.");
+      return () => { stop = true; wake?.release().catch(() => {}); };
+    }
+    const watchId = navigator.geolocation.watchPosition(
+      (pos) => {
+        if (manualRef.current) return; // manual pin wins while set
+        const candidate: RiderFix = {
+          latitude: pos.coords.latitude, longitude: pos.coords.longitude,
+          accuracyM: pos.coords.accuracy
+            ? Math.round(pos.coords.accuracy) : null,
+          at: Date.now(), source: "GPS",
+        };
+        const verdict = assessFix(candidate);
+        if (!verdict.ok) {
+          if (!stop) setFixError(verdict.reason ?? "GPS fix rejected.");
+          return;
+        }
+        maybePost(candidate);
+      },
+      () => { if (!stop && !manualRef.current) setFixError(
+        "Location permission off / no GPS fix — no offers until location is fresh (≤60s), or set your pin manually below."); },
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 5000 },
+    );
+    // Manual-pin heartbeat: keep the manual fix fresh (<=60s) for offers.
+    const manualBeat = setInterval(() => {
+      const pin = manualRef.current;
+      if (pin) maybePost({ ...pin, accuracyM: null,
+        at: Date.now(), source: "MANUAL" });
+    }, 5000);
+    return () => { stop = true; clearInterval(manualBeat);
+      navigator.geolocation.clearWatch(watchId);
+      wake?.release().catch(() => {}); };
   }, [online, job]);
 
   /* Poll while waiting for sender return instruction */
@@ -265,6 +313,21 @@ export default function RiderPage() {
           Offers need a fix ≤60s old. Check GPS/permission, keep screen on.</div>}
         {fixError && <p className="err" role="alert">{fixError}</p>}
         {msg && <p className="hint" role="status">{msg}</p>}
+        {(online || job) && (
+          <RiderLocationPanel fix={fix} fixAge={fixAge} stale={stale}
+            manualPin={manualPin}
+            onManualPin={async (pin) => {
+              setManualPin(pin);
+              if (pin) {
+                const f: RiderFix = { ...pin, accuracyM: null,
+                  at: Date.now(), source: "MANUAL" };
+                try {
+                  await api.postLocation(pin.latitude, pin.longitude, null);
+                  setFix(f); setLastFixAt(f.at); setFixError("");
+                  setMsg("Manual pin set (labelled MANUAL) — offers use this position until you clear it.");
+                } catch (e) { setFixError(errMsg(e)); }
+              } else setMsg("Manual pin cleared — back to GPS.");
+            }} />)}
       </section>
 
       {offer && secondsLeft > 0 && !job && (
@@ -348,6 +411,61 @@ export default function RiderPage() {
           setDocuments(await api.listDocuments().catch(() => documents));
         }} />
     </main>
+  );
+}
+
+
+function RiderLocationPanel(props: {
+  fix: RiderFix | null; fixAge: number | null; stale: boolean;
+  manualPin: LatLng | null;
+  onManualPin: (pin: LatLng | null) => Promise<void>;
+}) {
+  const { fix, manualPin } = props;
+  const shown = manualPin ?? fix;
+  const area = shown ? nearestPresetArea(shown) : null;
+  return (
+    <div>
+      <h3>Your location {fix?.source === "MANUAL" || manualPin
+        ? <span className="pill amber">MANUAL pin</span>
+        : fix ? <span className="pill">GPS</span> : null}</h3>
+      <Suspense fallback={<div className="map-fallback">Loading map…</div>}>
+        <MapView rider={shown} riderStale={props.stale}
+          riderAccuracyM={manualPin ? null : fix?.accuracyM}
+          onRiderPinChange={manualPin
+            ? (pin) => { void props.onManualPin(pin); } : undefined}
+          showZone heightPx={240}
+          ariaLabel="Map with your rider pin" />
+      </Suspense>
+      <p className="hint" aria-live="polite">
+        {shown
+          ? <>Pin {formatCoords(shown)}
+              {area && <> · near {area.area} ({formatDistanceKm(area.distanceM)})</>}
+              {fix?.accuracyM != null && !manualPin &&
+                <> · accuracy ±{fix.accuracyM} m</>}
+              {props.fixAge != null && <> · last fix {props.fixAge}s ago</>}
+              {props.stale && <> · <strong>stale — offers paused</strong></>}</>
+          : "No location fix yet — allow precise location, or set a manual pin."}
+      </p>
+      {manualPin ? <>
+        <p className="hint">Tap/drag the R pin to where you actually are.
+          Manual position is labelled MANUAL and kept fresh while online.</p>
+        <div className="row">
+          <button type="button" className="btn ghost"
+            onClick={() => void props.onManualPin(null)}>
+            Clear manual pin — use GPS</button>
+        </div>
+      </> : <>
+        <p className="hint">GPS wrong or too vague? Set your pin manually
+          (pilot fallback — labelled MANUAL):</p>
+        <div className="row">
+          {PRESET_PLACES.map((place) => (
+            <button type="button" key={place.area} className="btn ghost"
+              onClick={() => void props.onManualPin(
+                { latitude: place.latitude, longitude: place.longitude })}>
+              I'm in {place.area}</button>))}
+        </div>
+      </>}
+    </div>
   );
 }
 

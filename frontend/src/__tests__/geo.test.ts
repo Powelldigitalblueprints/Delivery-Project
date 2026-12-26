@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  bearingDeg, displayRoute, etaRange, etaRangeForDistance, formatAge,
+  assessFix, bearingDeg, displayRoute, etaRange, etaRangeForDistance,
+  formatAge, isInGhana, nearestPresetArea,
   interpolate, isArriving, isStaleAge, pointAlongRoute, positionAgeSeconds,
   routeLengthM,
 } from "../lib/geo";
@@ -124,5 +125,32 @@ describe("ETA range + stale + arriving state (F2 tracking)", () => {
     expect(isArriving({ status: "EN_ROUTE", etaMinutes: 9 })).toBe(false);
     expect(isArriving({ status: "SEARCHING", etaMinutes: 1 })).toBe(false);
     expect(isArriving({ status: "DELIVERED", etaMinutes: 0 })).toBe(false);
+  });
+});
+
+
+describe("rider GPS quality gate (PD-EMGDF7)", () => {
+  const TESHIE = { latitude: 5.588, longitude: -0.108 };
+  it("accepts a precise Ghana fix", () => {
+    expect(assessFix({ ...TESHIE, accuracyM: 25 }).ok).toBe(true);
+    expect(assessFix({ ...TESHIE, accuracyM: null }).ok).toBe(true);
+    expect(isInGhana(TESHIE)).toBe(true);
+  });
+  it("rejects accuracy worse than 1000 m with a reason", () => {
+    const v = assessFix({ ...TESHIE, accuracyM: 5000 });
+    expect(v.ok).toBe(false);
+    expect(v.reason).toContain("±5000 m");
+    expect(assessFix({ ...TESHIE, accuracyM: 500 }, 100).ok).toBe(false);
+  });
+  it("rejects outside-Ghana (wrong/IP) fixes", () => {
+    // ~208 km north of Teshie is still Ghana; a browser IP fix abroad is not.
+    expect(assessFix({ latitude: 51.5, longitude: -0.12, accuracyM: 20 }).ok)
+      .toBe(false);
+    expect(isInGhana({ latitude: 0, longitude: 0 })).toBe(false);
+  });
+  it("nearest preset area labels Teshie/Nungua pins", () => {
+    expect(nearestPresetArea(TESHIE).area).toBe("Teshie");
+    expect(nearestPresetArea({ latitude: 5.603, longitude: -0.083 }).area)
+      .toBe("Nungua");
   });
 });

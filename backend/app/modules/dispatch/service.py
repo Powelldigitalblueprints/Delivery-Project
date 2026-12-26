@@ -569,6 +569,12 @@ def eligibility_diagnostics(
                 f"Location stale ({age}s old, needs "
                 f"≤{config.location_freshness_seconds}s)"
             )
+        accuracy_m = avail.last_accuracy_m if avail else None
+        if accuracy_m is not None and accuracy_m > 1000:
+            reasons.append(
+                f"GPS accuracy too vague (±{accuracy_m} m, needs "
+                "≤1000 m) — fix likely wrong-place"
+            )
         if rider.id not in vehicle_riders:
             reasons.append("No active vehicle")
         if rider.id in active_riders:
@@ -622,6 +628,9 @@ def eligibility_diagnostics(
                 "reasons": reasons,
                 "is_online": is_online,
                 "location_age_seconds": age,
+                "location_accuracy_m": (
+                    avail.last_accuracy_m if avail else None
+                ),
                 "distance_to_pickup_m": distance_m,
             }
         )

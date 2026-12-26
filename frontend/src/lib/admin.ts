@@ -66,10 +66,11 @@ export interface AdminBoard {
 export interface RiderEligibility {
   riderId: string; riderName: string; eligible: boolean;
   isReoffer: boolean; reasons: string[]; isOnline: boolean;
-  locationAgeSeconds: number | null; distanceToPickupM: number | null;
+  locationAgeSeconds: number | null; locationAccuracyM: number | null;
+  distanceToPickupM: number | null;
 }
 export interface TaskDiagnostics {
-  taskId: string; reference: string | null;
+  taskId: string; reference: string | null; pickupArea: string | null;
   searchingStartedAt: string | null; riders: RiderEligibility[];
 }
 export interface DispatchMonitor {
