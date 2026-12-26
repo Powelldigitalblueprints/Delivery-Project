@@ -20,7 +20,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from uuid import UUID, uuid4
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.modules.courier.codes import (
@@ -38,8 +38,13 @@ from app.modules.courier.pricing import (
     compute_rider_earnings_pesewas,
 )
 from app.modules.courier.schemas import CourierQuoteCreate
+from app.modules.deliveries.models import DeliveryEvent, DeliveryTask
 from app.modules.deliveries.service import create_delivery_task, transition
-from app.modules.deliveries.state_machine import ActorType, DeliveryStatus
+from app.modules.deliveries.state_machine import (
+    TERMINAL_STATUSES,
+    ActorType,
+    DeliveryStatus,
+)
 from app.modules.identity.models import User
 from app.modules.identity.notifications import enqueue_sms
 from app.modules.identity.phone_numbers import (
@@ -99,6 +104,21 @@ class DeclaredValueExceedsCap(CourierError):
     # Decision D4 settled 2026-12-23 (recommended package) declared-value acceptance cap.
     code = "DECLARED_VALUE_EXCEEDS_CAP"
     status_code = 422
+
+
+class OrderNotActive(CourierError):
+    code = "ORDER_NOT_ACTIVE"
+    status_code = 409
+
+
+class CodeReissueLimitExceeded(CourierError):
+    code = "CODE_REISSUE_LIMIT_EXCEEDED"
+    status_code = 429
+
+
+class CodeReissueCooldown(CourierError):
+    code = "CODE_REISSUE_COOLDOWN"
+    status_code = 429
 
 
 class ProtectionRequiresDeclaredValue(CourierError):
@@ -460,3 +480,132 @@ def list_owned_orders(
         .limit(limit)
     ).all()
     return [(order, db.get(CourierQuote, order.quote_id)) for order in orders]
+
+
+@dataclass
+class ReissueResult:
+    order: CourierOrder
+    pickup_code: str
+    delivery_pin: str
+    reissues_remaining: int
+    pin_sms_enqueued: bool
+
+
+def reissue_codes(
+    db: Session,
+    *,
+    customer: User,
+    order_id: UUID,
+    pepper: str,
+    sms_encryption_key: str | None = None,
+    max_reissues: int = 3,
+    cooldown_seconds: int = 60,
+    now: datetime | None = None,
+) -> ReissueResult:
+    """Reissue pickup code + delivery PIN for the sender's own active order.
+
+    Old codes are invalidated by replacing their hashes; attempt counters
+    and locks reset so the new codes are usable. Rate-limited per order
+    (max count + cooldown). Audited as a same-status delivery event with
+    no code material. Plain codes return once, to the owning sender only;
+    rider/admin APIs never carry them. Recipient gets the new PIN by SMS
+    via the existing outbox when encryption is configured.
+    """
+    now = now or datetime.now(UTC)
+    order, quote = get_owned_order(db, customer=customer, order_id=order_id)
+    task = db.get(DeliveryTask, order.delivery_task_id)
+    if task is None or DeliveryStatus(task.status) in TERMINAL_STATUSES:
+        raise OrderNotActive("Codes can only be reissued for an active order")
+    if order.codes_reissue_count >= max_reissues:
+        raise CodeReissueLimitExceeded(
+            f"Code reissue limit reached ({max_reissues} per order); "
+            "contact support"
+        )
+    last = order.codes_reissued_at
+    if last is not None:
+        if last.tzinfo is None:  # SQLite drops tzinfo; stored values are UTC.
+            last = last.replace(tzinfo=UTC)
+        if now < last + timedelta(seconds=cooldown_seconds):
+            raise CodeReissueCooldown(
+                "Codes were just reissued; wait before reissuing again"
+            )
+
+    pickup_code = generate_code()
+    delivery_pin = generate_code()
+    order.pickup_code_hash = hash_code(
+        pickup_code,
+        purpose=PURPOSE_PICKUP_CODE,
+        order_reference=order.reference,
+        pepper=pepper,
+    )
+    order.delivery_pin_hash = hash_code(
+        delivery_pin,
+        purpose=PURPOSE_DELIVERY_PIN,
+        order_reference=order.reference,
+        pepper=pepper,
+    )
+    order.pickup_code_attempts = 0
+    order.delivery_pin_attempts = 0
+    order.pickup_code_locked_at = None
+    order.delivery_pin_locked_at = None
+    order.codes_generated_at = now
+    order.codes_reissue_count += 1
+    order.codes_reissued_at = now
+    order.updated_at = now
+
+    # Same-status audited event; CAS version bump keeps seq unique/ordered
+    # against real transitions (admin ops pattern). No codes in metadata.
+    result = db.execute(
+        update(DeliveryTask)
+        .where(
+            DeliveryTask.id == task.id,
+            DeliveryTask.status == task.status,
+            DeliveryTask.version == task.version,
+        )
+        .values(version=DeliveryTask.version + 1, updated_at=now)
+    )
+    if result.rowcount != 1:
+        raise OrderNotActive("Order changed concurrently; reload and retry")
+    db.add(
+        DeliveryEvent(
+            id=uuid4(),
+            seq=task.version + 1,
+            task_id=task.id,
+            actor_type=ActorType.SENDER.value,
+            actor_user_id=customer.id,
+            from_status=task.status,
+            to_status=task.status,
+            reason="Sender reissued pickup code and delivery PIN",
+            event_metadata={
+                "action": "codes_reissued",
+                "reissue_count": order.codes_reissue_count,
+            },
+            created_at=now,
+        )
+    )
+
+    sms_enqueued = False
+    if sms_encryption_key:
+        enqueue_sms(
+            db,
+            recipient=quote.recipient_phone_e164,
+            message=(
+                f"Project Delivery: your delivery PIN for {order.reference} "
+                f"has changed. Your new delivery PIN is {delivery_pin}. "
+                "Give it to the rider only when you receive your package. "
+                "The old PIN no longer works."
+            ),
+            encryption_key=sms_encryption_key,
+            now=now,
+        )
+        order.pin_sms_enqueued = True
+        sms_enqueued = True
+
+    db.flush()
+    return ReissueResult(
+        order=order,
+        pickup_code=pickup_code,
+        delivery_pin=delivery_pin,
+        reissues_remaining=max_reissues - order.codes_reissue_count,
+        pin_sms_enqueued=sms_enqueued,
+    )

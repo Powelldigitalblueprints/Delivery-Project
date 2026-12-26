@@ -414,6 +414,18 @@ export function createMockApi(): YenkoPaApi {
       return order;
     },
     async listOrders() { await delay(200); return [...orders]; },
+    async reissueCodes(orderId) {
+      await delay(200);
+      const order = orders.find((o) => o.id === orderId) ?? orders[0];
+      const count = (order?.codes_reissue_count ?? 0) + 1;
+      if (order) order.codes_reissue_count = count;
+      return {
+        order_id: order?.id ?? orderId, reference: order?.reference ?? "YKP-SAMPLE",
+        pickup_code: pin4(), delivery_pin: pin4(),
+        codes_reissue_count: count, reissues_remaining: Math.max(0, 3 - count),
+        pin_sms_enqueued: true,
+      };
+    },
     async getTracking(token): Promise<RecipientTrackingResponse> {
       await delay(250);
       if (!token || token === "expired")

@@ -61,6 +61,14 @@ export interface CourierOrderResponse {
   pickup_code: string | null; delivery_pin: string | null;
   tracking_token: string | null; tracking_url: string | null;
   confirmed_at: string; created_at: string;
+  codes_reissue_count?: number;
+}
+export interface CodeReissueResponse {
+  order_id: string; reference: string;
+  /** New plain codes, shown once. Never store. */
+  pickup_code: string; delivery_pin: string;
+  codes_reissue_count: number; reissues_remaining: number;
+  pin_sms_enqueued: boolean;
 }
 /** Coordinates the tracking map can draw when present. CONTRACT GAP (F2):
  *  the backend tracking responses do not send pickup/dropoff coordinates
@@ -221,6 +229,7 @@ export interface YenkoPaApi extends AdminApi {
   createQuote(payload: CourierQuoteCreate): Promise<CourierQuoteResponse>;
   confirmOrder(quoteId: string, idempotencyKey: string): Promise<CourierOrderResponse>;
   listOrders(): Promise<CourierOrderResponse[]>;
+  reissueCodes(orderId: string): Promise<CodeReissueResponse>;
   getTracking(token: string): Promise<RecipientTrackingResponse>;
   getSenderTracking(orderId: string): Promise<SenderTrackingResponse>;
   setAvailability(isOnline: boolean): Promise<AvailabilityResponse>;

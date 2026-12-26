@@ -177,3 +177,16 @@ class CourierOrderResponse(BaseModel):
     tracking_url: str | None = None
     confirmed_at: datetime
     created_at: datetime
+    codes_reissue_count: int = 0
+
+
+class CodeReissueResponse(BaseModel):
+    """New plain codes, returned exactly once to the owning sender."""
+
+    order_id: UUID
+    reference: str
+    pickup_code: str
+    delivery_pin: str
+    codes_reissue_count: int
+    reissues_remaining: int
+    pin_sms_enqueued: bool

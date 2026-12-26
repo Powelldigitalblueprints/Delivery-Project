@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { api, type CourierOrderResponse } from "../api";
+import { api, type CodeReissueResponse, type CourierOrderResponse } from "../api";
 import { ghs } from "../lib/pricing";
 
 const STATUS_LABEL: Record<string, string> = {
@@ -17,6 +17,16 @@ export default function OrdersPage() {
   const [orders, setOrders] = useState<CourierOrderResponse[] | null>(null);
   const [error, setError] = useState("");
   const [name, setName] = useState(""); const [needsName, setNeedsName] = useState(false); const [saved, setSaved] = useState(false);
+  const [reissued, setReissued] = useState<Record<string, CodeReissueResponse>>({});
+  const [reissuing, setReissuing] = useState("");
+  const reissue = (o: CourierOrderResponse) => {
+    if (!window.confirm(`Reissue codes for ${o.reference}? The old pickup code and delivery PIN will stop working immediately.`)) return;
+    setReissuing(o.id); setError("");
+    api.reissueCodes(o.id)
+      .then((r) => setReissued((prev) => ({ ...prev, [o.id]: r })))
+      .catch((e) => setError(e instanceof Error ? e.message : "Could not reissue codes."))
+      .finally(() => setReissuing(""));
+  };
   useEffect(() => { api.me().then((m) => setNeedsName(!m.display_name)).catch(() => {}); }, []);
   useEffect(() => {
     api.listOrders().then(setOrders)
@@ -43,11 +53,25 @@ export default function OrdersPage() {
             <tr><td>Collect at door</td><td>{ghs(o.total_collectable_pesewas)}</td></tr>
             <tr><td>Booked</td><td>{new Date(o.created_at).toLocaleString()}</td></tr>
           </tbody></table>
-          <p className="hint">The recipient tracks via the SMS link; their PIN
-            is never shown again here.</p>
+          <p className="hint">Codes are shown once at booking. Lost them?
+            Reissue new ones — the old codes stop working and the recipient
+            gets the new PIN by SMS.</p>
+          {reissued[o.id] && (
+            <div className="card" role="status">
+              <strong>New codes — shown once, save them now</strong>
+              <p>Pickup code: <span className="pin">{reissued[o.id].pickup_code}</span></p>
+              <p>Delivery PIN: <span className="pin">{reissued[o.id].delivery_pin}</span></p>
+              <p className="hint">{reissued[o.id].pin_sms_enqueued
+                ? "New PIN sent to the recipient by SMS. "
+                : "SMS not sent — share the new PIN with the recipient yourself. "}
+                {reissued[o.id].reissues_remaining} reissue(s) left for this order.</p>
+            </div>)}
           {!["DELIVERED", "RETURNED", "EXPIRED_NO_RIDER"].includes(o.status) &&
             !o.status.startsWith("CANCELLED") && (
-            <p><Link className="btn" to={`/orders/${o.id}/track`}>Track live</Link></p>)}
+            <p><Link className="btn" to={`/orders/${o.id}/track`}>Track live</Link>{" "}
+              <button className="btn ghost" disabled={reissuing === o.id}
+                onClick={() => reissue(o)}>
+                {reissuing === o.id ? "Reissuing…" : "Lost codes? Reissue"}</button></p>)}
         </article>
       ))}
     </main>
