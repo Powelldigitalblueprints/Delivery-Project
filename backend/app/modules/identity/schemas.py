@@ -28,6 +28,10 @@ class VerifyPhoneRequest(BaseModel):
     code: str = Field(pattern=r"^[0-9]{6}$")
 
 
+class ResendVerificationRequest(BaseModel):
+    phone: str = Field(min_length=7, max_length=30)
+
+
 class LoginRequest(BaseModel):
     phone: str = Field(min_length=7, max_length=30)
     password: str = Field(min_length=1, max_length=128)

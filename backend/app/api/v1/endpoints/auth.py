@@ -34,6 +34,7 @@ from app.modules.identity.schemas import (
     PasswordResetRequest,
     RefreshRequest,
     RegisterRequest,
+    ResendVerificationRequest,
     TokenResponse,
     UserResponse,
     VerifyPhoneRequest,
@@ -92,6 +93,19 @@ def register(
         select(User).where((User.phone_e164 == phone) | (func.lower(User.email) == email if email else False))
     )
     if existing is not None:
+        if existing.phone_e164 == phone and existing.status == "PENDING":
+            # PENDING dead-end: the first OTP expired or never arrived
+            # and login/reset both refuse PENDING accounts, so
+            # re-registering must re-issue the verification code (the
+            # shipped UI's "request a new one" path). Credentials are
+            # NOT touched — the code goes to the phone owner and the
+            # original password stands until verified + reset.
+            try:
+                _issue_code(db, phone, "PHONE_VERIFICATION", redis_client)
+                db.commit()
+            except Exception:
+                db.rollback()
+                raise
         return MessageResponse(message=_REGISTERED_MESSAGE)
 
     user = User(
@@ -112,6 +126,31 @@ def register(
     except Exception:
         db.rollback()
         raise
+    return MessageResponse(message=_REGISTERED_MESSAGE)
+
+
+@router.post("/resend-verification", response_model=MessageResponse, status_code=202)
+def resend_verification(
+    payload: ResendVerificationRequest,
+    db: Session = Depends(get_db),
+    redis_client: redis.Redis = Depends(get_redis_client),
+) -> MessageResponse:
+    """Re-issue the phone-verification OTP for a PENDING account.
+
+    Generic response either way (no account enumeration, same pattern
+    as password reset); issuance itself is cooldown/hourly limited.
+    """
+    phone = _phone_or_422(payload.phone)
+    user = db.scalar(
+        select(User).where(User.phone_e164 == phone, User.status == "PENDING")
+    )
+    if user is not None:
+        try:
+            _issue_code(db, phone, "PHONE_VERIFICATION", redis_client)
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
     return MessageResponse(message=_REGISTERED_MESSAGE)
 
 

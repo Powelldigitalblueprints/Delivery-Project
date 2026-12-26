@@ -123,6 +123,13 @@ class CodAlreadyCollected(MoneyError):
     status_code = 409
 
 
+class CodCollectionNotAllowed(MoneyError):
+    """COD is collected at the door, after pickup — never before."""
+
+    code = "COD_COLLECTION_NOT_ALLOWED"
+    status_code = 409
+
+
 class OverRemittance(MoneyError):
     code = "OVER_REMITTANCE"
     status_code = 422
@@ -487,6 +494,7 @@ def _capture_intent(
     db: Session, *, intent: PaymentIntent, config: MoneyConfig,
     now: datetime, fee_pesewas: int | None = None,
     charge_id: str | None = None, source: str = "webhook",
+    provider: PaymentProvider | None = None,
 ) -> bool:
     if intent.status == "CAPTURED":
         return False
@@ -509,7 +517,10 @@ def _capture_intent(
     intent.captured_at = now
     intent.updated_at = now
     order = db.get(CourierOrder, intent.order_id)
-    _apply_capture(db, order=order, intent=intent, config=config, now=now)
+    _apply_capture(
+        db, order=order, intent=intent, config=config, now=now,
+        provider=provider,
+    )
     db.flush()
     return True
 
@@ -649,10 +660,23 @@ def handle_webhook(
                              "Intent already captured; not re-credited")
     _capture_intent(db, intent=intent, config=config, now=now,
                     fee_pesewas=event.fee_pesewas,
-                    charge_id=event.charge_id, source="webhook")
+                    charge_id=event.charge_id, source="webhook",
+                    provider=provider)
     record("PROCESSED")
     db.flush()
     return WebhookResult("PROCESSED", False, intent, "Payment captured")
+
+# Task states where the delivery will never happen, so an escrow
+# capture landing now (e.g. the customer paid the Bachs checkout link
+# after cancelling — voiding the intent is local, the link stays live)
+# must go straight back out as a refund instead of stranding in escrow.
+_LATE_CAPTURE_REFUND_STATUSES = frozenset({
+    DeliveryStatus.CANCELLED_BY_SENDER.value,
+    DeliveryStatus.CANCELLED_BY_RIDER.value,
+    DeliveryStatus.CANCELLED_BY_SYSTEM.value,
+    DeliveryStatus.EXPIRED_NO_RIDER.value,
+})
+
 
 def _apply_capture(
     db: Session,
@@ -661,6 +685,7 @@ def _apply_capture(
     intent: PaymentIntent,
     config: MoneyConfig,
     now: datetime,
+    provider: PaymentProvider | None = None,
 ) -> None:
     """Ledger + state effects of a captured intent, by purpose."""
     task = db.get(DeliveryTask, order.delivery_task_id)
@@ -694,6 +719,20 @@ def _apply_capture(
         memo=f"{intent.purpose} captured for {order.reference}",
         now=now,
     )
+    if task is not None and task.status in _LATE_CAPTURE_REFUND_STATUSES:
+        # Late capture after cancel/expiry: the order will never run,
+        # so refund the escrow (net of any cancel fee already charged
+        # as a receivable) instead of marking it PAID / searching.
+        if intent.purpose == "PREPAID_DELIVERY_FEE":
+            # So refund_order flips it to REFUNDED once escrow empties.
+            order.payment_state = "PAID"
+            order.updated_at = now
+        _refund_late_capture(
+            db, order=order, task=task, intent=intent, config=config,
+            provider=provider, now=now,
+        )
+        db.flush()
+        return
     if intent.purpose == "PREPAID_DELIVERY_FEE":
         order.payment_state = "PAID"
         order.updated_at = now
@@ -711,6 +750,95 @@ def _apply_capture(
                 now=now,
             )
             order.status = task.status
+    db.flush()
+
+
+def _settle_cancel_fee_receivable_from_escrow(
+    db: Session, *, order: CourierOrder, task: DeliveryTask,
+    intent: PaymentIntent, now: datetime,
+) -> None:
+    """Net a cancel fee charged as a receivable against late escrow.
+
+    At cancel time escrow was empty, so the en-route fee became a
+    customer receivable. When the capture lands late, settling that
+    receivable from escrow converges on the capture-before-cancel end
+    state (fee kept, remainder refunded) instead of refunding in full
+    and leaving the sender owing the fee separately.
+    """
+    charge = db.scalar(select(FeeCharge).where(
+        FeeCharge.idempotency_key == f"cancel-fee:{order.id}"))
+    if charge is None or charge.ledger_transaction_id is None:
+        return
+    receivable_account = customer_receivable_account(order.customer_user_id)
+    charged = int(db.scalar(
+        select(func.coalesce(func.sum(LedgerEntry.debit_pesewas), 0)).where(
+            LedgerEntry.transaction_id == charge.ledger_transaction_id,
+            LedgerEntry.account_key == receivable_account,
+        )) or 0)
+    settled = int(db.scalar(
+        select(func.coalesce(func.sum(LedgerEntry.credit_pesewas), 0))
+        .join(LedgerTransaction,
+              LedgerEntry.transaction_id == LedgerTransaction.id)
+        .where(
+            LedgerTransaction.kind == "CANCEL_FEE_SETTLED_FROM_ESCROW",
+            LedgerTransaction.order_id == order.id,
+            LedgerEntry.account_key == receivable_account,
+        )) or 0)
+    escrow = -account_balance(db, order_escrow_account(order.id))
+    amount = min(charged - settled, max(escrow, 0))
+    if amount <= 0:
+        return
+    post_ledger(
+        db,
+        kind="CANCEL_FEE_SETTLED_FROM_ESCROW",
+        idempotency_key=f"cancel-fee-escrow-settle:{charge.id}:{intent.id}",
+        entries=[
+            (order_escrow_account(order.id), amount, 0),
+            (receivable_account, 0, amount),
+        ],
+        order_id=order.id,
+        task_id=task.id,
+        memo=f"Cancel fee settled from late capture for {order.reference}",
+        now=now,
+    )
+
+
+def _refund_late_capture(
+    db: Session, *, order: CourierOrder, task: DeliveryTask,
+    intent: PaymentIntent, config: MoneyConfig,
+    provider: PaymentProvider | None, now: datetime,
+) -> None:
+    """Refund escrow captured after the order already ended.
+
+    A refund failure (e.g. Bachs needs a charge_id a manual mark-paid
+    never recorded, or the provider API is down) must not roll back
+    the capture itself: escrow stays held, the error is stamped on
+    the intent for ops, and the admin refund path can finish it.
+    """
+    _settle_cancel_fee_receivable_from_escrow(
+        db, order=order, task=task, intent=intent, now=now)
+    metadata = dict(intent.intent_metadata or {})
+    metadata["late_capture_task_status"] = task.status
+    try:
+        refund = auto_refund_escrow_remainder(
+            db,
+            order=order,
+            reason=(
+                "Payment captured after the order ended "
+                f"({task.status}); escrow refunded"
+            ),
+            idempotency_key=f"late-capture-refund:{intent.id}",
+            config=config,
+            provider=provider,
+            now=now,
+        )
+    except (MoneyError, ProviderError) as exc:
+        metadata["late_capture_refund_error"] = str(exc)
+        intent.intent_metadata = metadata
+        db.flush()
+        return
+    metadata["late_capture_refund_id"] = str(refund.id) if refund else None
+    intent.intent_metadata = metadata
     db.flush()
 
 
@@ -866,6 +994,25 @@ class ExpectedCollection:
     total_pesewas: int
 
 
+# COD is collected from the recipient at the door: only once the
+# parcel is picked up and still in the rider's hands. Recording a
+# collection (or minting the COD-MoMo checkout) before pickup would
+# book goods cash / a payable for a parcel the rider does not hold.
+_COD_COLLECTABLE_STATUSES = frozenset({
+    DeliveryStatus.PICKED_UP.value,
+    DeliveryStatus.EN_ROUTE.value,
+    DeliveryStatus.ARRIVING_DROPOFF.value,
+})
+
+
+def _assert_cod_collectable(task: DeliveryTask) -> None:
+    if task.status not in _COD_COLLECTABLE_STATUSES:
+        raise CodCollectionNotAllowed(
+            "COD can only be collected after pickup and before delivery "
+            f"completes (task is {task.status})"
+        )
+
+
 def expected_collection(
     order: CourierOrder, quote: CourierQuote
 ) -> ExpectedCollection:
@@ -910,6 +1057,7 @@ def record_cod_collection(
         select(CodCollection.id).where(CodCollection.order_id == order.id)
     ):
         raise CodAlreadyCollected("COD already recorded for this order")
+    _assert_cod_collectable(task)
     expected_method = {"COD_CASH": "CASH", "COD_MOMO": "MOMO"}.get(
         order.payment_method
     )
@@ -1842,7 +1990,7 @@ def reverify_payment_intent(
         captured = _capture_intent(
             db, intent=intent, config=config, now=now,
             fee_pesewas=remote.fee_pesewas, charge_id=remote.charge_id,
-            source="reverify")
+            source="reverify", provider=provider)
     elif remote.status in {"FAILED", "EXPIRED"}:
         intent.status = remote.status
         intent.updated_at = now
@@ -1911,7 +2059,7 @@ def reconcile_pending_payments(
             if _capture_intent(db, intent=intent, config=config, now=now,
                                fee_pesewas=remote.fee_pesewas,
                                charge_id=remote.charge_id,
-                               source="reconciler"):
+                               source="reconciler", provider=provider):
                 captured += 1
         elif remote.status in {"FAILED", "EXPIRED"}:
             intent.status = remote.status
@@ -1931,6 +2079,12 @@ def cod_momo_checkout(
     now = now or datetime.now(UTC)
     collection = db.scalar(select(CodCollection).where(
         CodCollection.order_id == order.id))
+    if collection is not None and collection.status == "SETTLED_DIRECT":
+        # Already paid: polling/replay stays readable after delivery.
+        intent = db.get(PaymentIntent, collection.payment_intent_id) \
+            if collection.payment_intent_id else None
+        return collection, intent
+    _assert_cod_collectable(task)
     if collection is not None and collection.payment_intent_id:
         intent = db.get(PaymentIntent, collection.payment_intent_id)
         if intent is not None and intent.status in {

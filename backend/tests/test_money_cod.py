@@ -62,22 +62,31 @@ from app.modules.jobs.service import (
     unable_to_deliver,
 )
 from app.modules.money.config import MoneyConfig
-from app.modules.money.models import MONEY_TABLES, CodCollection, LedgerEntry
+from app.modules.money.models import (
+    MONEY_TABLES,
+    CodCollection,
+    LedgerEntry,
+    PaymentIntent,
+    Refund,
+)
 from app.modules.money.models import PaymentWebhookEvent as _PWE
 from app.modules.money.providers import BachsProvider as _Bachs
 from app.modules.money.providers import FakeMoMoProvider, WebhookVerificationError
 from app.modules.money.providers import ProviderDisabled as _Disabled
 from app.modules.money.service import (
+    CodCollectionNotAllowed,
     LedgerUnbalanced,
     MoneyError,
     OverRemittance,
     RefundExceedsCaptured,
     account_balance,
+    create_payment_intent,
     create_payout_batch,
     handle_webhook,
     post_ledger,
     prepaid_intent_for_order,
     reconciliation,
+    record_cod_collection,
     record_remittance,
     refund_order,
     rider_cash_outstanding,
@@ -1111,6 +1120,7 @@ def test_bachs_cod_momo_fee_deducted_sender_payable(db: Session):
     sender, result, task = _order(
         db, payment_method="COD_MOMO", cod_amount_pesewas=50000)
     _assign(db, rider, result, task)
+    _to_dropoff(db, rider, result, task)  # COD checkout is doorstep-only
     provider, _seen = _bachs_stub()
     quote = db.get(CourierQuote, result.order.quote_id)
     collection, intent = _cod_checkout(
@@ -1196,3 +1206,176 @@ def test_mark_paid_evidence_idempotent(db: Session):
     _mark_paid(db, intent=intent, evidence_reference="Bachs dashboard chg_9",
                config=BACHS_CONFIG, now=NOW)
     assert account_balance(db, "provider:momo:clearing") == clearing
+
+
+# --- Audit gaps: late capture after cancel, COD before pickup ---------------
+
+
+def test_late_bachs_capture_after_cancel_refunds_escrow(db: Session):
+    result, task, intent, provider = _bachs_prepaid(db)
+    sender = db.get(User, result.order.customer_user_id)
+    # Cancel before capture: intent voided locally, but the Bachs
+    # checkout link stays live and the customer pays it afterwards.
+    cancel_order(db, order_id=result.order.id, sender=sender,
+                 config=JobConfig(money=BACHS_CONFIG), now=NOW)
+    db.flush()
+    assert task.status == "CANCELLED_BY_SENDER"
+    assert intent.status == "CANCELLED"
+    assert account_balance(db, f"order:{result.order.id}:escrow") == 0
+
+    headers, body = _bachs_webhook("collection.succeeded", {
+        "reference": intent.provider_reference, "checkout_id": "chk_1",
+        "charge_id": "chg_late", "status": "SUCCEEDED", "amount": "16.00",
+        "currency": "GHS", "processing_fee": "0.56",
+        "processing_fee_currency": "GHS"}, event_id="evt_late_capture")
+    outcome = handle_webhook(db, provider_name="bachs", headers=headers,
+                             body=body, config=BACHS_CONFIG,
+                             provider=provider, now=NOW)
+    db.flush()
+    assert outcome.status == "PROCESSED"
+    assert intent.status == "CAPTURED"
+    assert task.status == "CANCELLED_BY_SENDER"  # never revived/searching
+    # Escrow landed and went straight back out as a Bachs refund.
+    assert account_balance(db, f"order:{result.order.id}:escrow") == 0
+    refund = db.scalar(select(Refund).where(
+        Refund.order_id == result.order.id))
+    assert refund is not None
+    assert refund.amount_pesewas == 1600
+    assert refund.status == "RECORDED"  # async until refund.paid
+    assert refund.payment_intent_id == intent.id
+    assert result.order.payment_state == "REFUNDED"
+    assert (intent.intent_metadata or {})["late_capture_refund_id"] == \
+        str(refund.id)
+    assert reconciliation(db, config=BACHS_CONFIG, now=NOW)["ledger_balanced"]
+
+    # Webhook replay: no second capture, no second refund.
+    replay = handle_webhook(db, provider_name="bachs", headers=headers,
+                            body=body, config=BACHS_CONFIG,
+                            provider=provider, now=NOW)
+    assert replay.replayed is True
+    assert len(db.scalars(select(Refund)).all()) == 1
+
+
+def test_late_capture_after_en_route_cancel_nets_cancel_fee(db: Session):
+    # COD order, sender prepaid the fee by intent; rider en route when
+    # the sender cancels, so the GH₵8 fee is charged as a receivable
+    # (escrow empty) and the intent is voided. The capture landing
+    # late settles that receivable from escrow and refunds the rest —
+    # the same end state as capture-before-cancel.
+    rider = _rider(db)
+    sender, result, task = _order(db)  # COD_CASH, fee 1600 + cod fee 200
+    intent = create_payment_intent(
+        db, order=result.order, purpose="DELIVERY_FEE",
+        amount_pesewas=1800, config=CONFIG, now=NOW)
+    _assign(db, rider, result, task)
+    arrive_pickup(db, task_id=task.id, rider=rider, now=NOW)
+    cancel_order(db, order_id=result.order.id, sender=sender,
+                 config=JOB, now=NOW)
+    db.flush()
+    assert intent.status == "CANCELLED"
+    assert account_balance(db, f"customer:{sender.id}:receivable") == 800
+    assert rider_earnings_owed(db, rider.id) == 680
+
+    provider = FakeMoMoProvider(SECRET)
+    headers, body = provider.signed_capture_webhook(
+        provider_reference=intent.provider_reference,
+        amount_pesewas=1800, event_id="evt-late-fee")
+    outcome = handle_webhook(db, provider_name="fake", headers=headers,
+                             body=body, config=CONFIG, now=NOW)
+    db.flush()
+    assert outcome.status == "PROCESSED"
+    assert account_balance(db, f"order:{result.order.id}:escrow") == 0
+    assert account_balance(db, f"customer:{sender.id}:receivable") == 0
+    refund = db.scalar(select(Refund).where(
+        Refund.order_id == result.order.id))
+    assert refund is not None and refund.amount_pesewas == 1000
+    assert rider_earnings_owed(db, rider.id) == 680  # fee split stands
+    assert reconciliation(db, config=CONFIG, now=NOW)["ledger_balanced"]
+
+
+def test_late_capture_refund_failure_keeps_capture_and_escrow(db: Session):
+    # No charge_id on the capture: Bachs cannot refund yet. The
+    # capture must still record (escrow held for ops), not roll back
+    # into a webhook retry loop.
+    result, task, intent, provider = _bachs_prepaid(db)
+    sender = db.get(User, result.order.customer_user_id)
+    cancel_order(db, order_id=result.order.id, sender=sender,
+                 config=JobConfig(money=BACHS_CONFIG), now=NOW)
+    db.flush()
+    headers, body = _bachs_webhook("collection.succeeded", {
+        "reference": intent.provider_reference, "checkout_id": "chk_1",
+        "status": "SUCCEEDED", "amount": "16.00", "currency": "GHS",
+        "processing_fee": "0.56",
+        "processing_fee_currency": "GHS"}, event_id="evt_late_no_charge")
+    outcome = handle_webhook(db, provider_name="bachs", headers=headers,
+                             body=body, config=BACHS_CONFIG,
+                             provider=provider, now=NOW)
+    db.flush()
+    assert outcome.status == "PROCESSED"
+    assert intent.status == "CAPTURED"
+    assert task.status == "CANCELLED_BY_SENDER"
+    assert account_balance(db, f"order:{result.order.id}:escrow") == -1600
+    assert db.scalar(select(Refund)) is None
+    assert "charge_id" in \
+        (intent.intent_metadata or {})["late_capture_refund_error"]
+
+
+def test_cod_collection_before_pickup_rejected(db: Session):
+    rider = _rider(db)
+    _sender, result, task = _order(db)  # COD_CASH, total 36800
+    quote = db.get(CourierQuote, result.order.quote_id)
+    _assign(db, rider, result, task)
+    db.commit()  # error-path rollbacks must not delete the order
+    for stage in ("ASSIGNED", "ARRIVING_PICKUP"):
+        assert task.status == stage
+        with pytest.raises(CodCollectionNotAllowed) as excinfo:
+            record_cod_collection(
+                db, order=result.order, quote=quote, task=task,
+                rider=rider, method="CASH", collected_total_pesewas=36800,
+                config=CONFIG, now=NOW)
+        assert excinfo.value.code == "COD_COLLECTION_NOT_ALLOWED"
+        db.rollback()
+        if stage == "ASSIGNED":
+            arrive_pickup(db, task_id=task.id, rider=rider, now=NOW)
+            db.commit()
+    # Nothing booked: no collection, no cash outstanding, still due.
+    assert db.scalar(select(CodCollection)) is None
+    assert rider_cash_outstanding(db, rider.id) == 0
+    assert result.order.payment_state == "COD_DUE_ON_DELIVERY"
+
+    # After pickup (at the door) the same collection is allowed.
+    confirm_pickup(db, task_id=task.id, rider=rider,
+                   code=result.pickup_code, pepper=PEPPER, config=JOB,
+                   now=NOW)
+    depart(db, task_id=task.id, rider=rider, now=NOW)
+    arrive_dropoff(db, task_id=task.id, rider=rider, now=NOW)
+    collection = record_cod_collection(
+        db, order=result.order, quote=quote, task=task, rider=rider,
+        method="CASH", collected_total_pesewas=36800, config=CONFIG,
+        now=NOW)
+    db.flush()
+    assert collection.status == "RECORDED"
+    assert rider_cash_outstanding(db, rider.id) == 35000
+
+
+def test_cod_momo_checkout_before_pickup_rejected(db: Session):
+    rider = _rider(db)
+    _sender, result, task = _order(
+        db, payment_method="COD_MOMO", cod_amount_pesewas=50000)
+    quote = db.get(CourierQuote, result.order.quote_id)
+    _assign(db, rider, result, task)
+    db.commit()
+    with pytest.raises(CodCollectionNotAllowed):
+        _cod_checkout(db, order=result.order, quote=quote, task=task,
+                      rider=rider, config=CONFIG, now=NOW)
+    db.rollback()
+    assert db.scalar(select(CodCollection)) is None
+    assert db.scalar(select(PaymentIntent)) is None
+
+    _to_dropoff(db, rider, result, task)
+    collection, intent = _cod_checkout(
+        db, order=result.order, quote=quote, task=task, rider=rider,
+        config=CONFIG, now=NOW)
+    db.flush()
+    assert collection.status == "PENDING_PROVIDER"
+    assert intent is not None

@@ -128,7 +128,20 @@ def _rider(db: Session, *, with_vehicle: bool = True) -> RiderProfile:
     return rider
 
 
-def _order(db: Session, *, sms: bool = False):
+def _api_now() -> datetime:
+    """Wall clock for tests that cross the HTTP/WS boundary.
+
+    The tracking endpoints read real time (no injected ``now``), and the
+    share link expires 72 h after the order is confirmed. Anchoring an
+    API test's order to the fixed ``NOW`` therefore rots: once real time
+    passes ``NOW + 72h`` the token is already expired at the endpoint
+    and polling returns 404 (this bit on 2026-12-26). Service-level
+    tests keep the fixed clock because they inject ``now=NOW``.
+    """
+    return datetime.now(UTC)
+
+
+def _order(db: Session, *, sms: bool = False, now: datetime = NOW):
     sender = _user(db)
     payload = CourierQuoteCreate(
         sender_name="Ama Mensah",
@@ -165,7 +178,7 @@ def _order(db: Session, *, sms: bool = False):
         customer=sender,
         payload=payload,
         config=PricingConfig.from_settings(Settings()),
-        now=NOW,
+        now=now,
     )
     result = confirm_order(
         db,
@@ -174,14 +187,16 @@ def _order(db: Session, *, sms: bool = False):
         pepper=PEPPER,
         sms_encryption_key=SMS_KEY if sms else None,
         tracking_config=CONFIG,
-        now=NOW,
+        now=now,
     )
     db.commit()
     task = db.get(DeliveryTask, result.order.delivery_task_id)
     return sender, result, task
 
 
-def _assign(db: Session, task: DeliveryTask, rider: RiderProfile) -> None:
+def _assign(
+    db: Session, task: DeliveryTask, rider: RiderProfile, *, now: datetime = NOW
+) -> None:
     transition(
         db,
         task,
@@ -190,7 +205,7 @@ def _assign(db: Session, task: DeliveryTask, rider: RiderProfile) -> None:
         actor_user_id=rider.user_id,
         actor_rider_id=rider.id,
         assigned_rider_id=rider.id,
-        now=NOW,
+        now=now,
     )
     db.commit()
 
@@ -379,7 +394,7 @@ def _client(db: Session, sender: User, monkeypatch) -> TestClient:
 
 
 def test_api_polling_rotate_revoke(db: Session, monkeypatch) -> None:
-    sender, result, _task = _order(db)
+    sender, result, _task = _order(db, now=_api_now())
     client = _client(db, sender, monkeypatch)
     try:
         response = client.get(f"/api/v1/track/{result.tracking_token}")
@@ -411,7 +426,8 @@ def test_api_polling_rotate_revoke(db: Session, monkeypatch) -> None:
 def test_websocket_share_token_snapshot_and_status_change(
     db: Session, monkeypatch
 ) -> None:
-    sender, result, task = _order(db)
+    now = _api_now()
+    sender, result, task = _order(db, now=now)
     rider = _rider(db)
     client = _client(db, sender, monkeypatch)
     try:
@@ -421,7 +437,7 @@ def test_websocket_share_token_snapshot_and_status_change(
             snapshot = ws.receive_json()
             assert snapshot["type"] == "snapshot"
             assert snapshot["data"]["status"] == "SEARCHING"
-            _assign(db, task, rider)
+            _assign(db, task, rider, now=now)
             update = ws.receive_json()
             assert update["type"] == "status_changed"
             assert update["data"]["status"] == "ASSIGNED"
@@ -431,7 +447,7 @@ def test_websocket_share_token_snapshot_and_status_change(
 
 
 def test_websocket_sender_auth_and_bad_token(db: Session, monkeypatch) -> None:
-    sender, result, task = _order(db)
+    sender, result, task = _order(db, now=_api_now())
     client = _client(db, sender, monkeypatch)
     try:
         with client.websocket_connect(f"/api/v1/deliveries/{task.id}/track") as ws:
