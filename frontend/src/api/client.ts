@@ -195,6 +195,23 @@ export function createLiveApi(baseUrl: string): YenkoPaApi {
         })),
       };
     },
+    async getDispatchMonitor() {
+      const raw = await call<any>("/admin/ops/dispatch-monitor");
+      return {
+        onlineRiders: raw.online_riders, searchingTasks: raw.searching_tasks,
+        liveOffers: raw.live_offers,
+        diagnostics: (raw.diagnostics ?? []).map((d: any) => ({
+          taskId: d.task_id, reference: d.reference,
+          searchingStartedAt: d.searching_started_at,
+          riders: d.riders.map((r: any) => ({
+            riderId: r.rider_id, riderName: r.rider_name,
+            eligible: r.eligible, isReoffer: r.is_reoffer,
+            reasons: r.reasons, isOnline: r.is_online,
+            locationAgeSeconds: r.location_age_seconds,
+            distanceToPickupM: r.distance_to_pickup_m })),
+        })),
+      };
+    },
     getPricingConfig: () => call("/admin/ops/pricing-config"),
     listAdminRiders: (status) =>
       call(`/admin/riders${status ? `?status=${encodeURIComponent(status)}` : ""}`),

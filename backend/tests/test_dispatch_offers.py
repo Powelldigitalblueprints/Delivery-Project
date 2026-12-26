@@ -31,6 +31,7 @@ from app.modules.dispatch.service import (
     RiderNotEligible,
     accept_offer,
     decline_offer,
+    eligibility_diagnostics,
     ensure_offer,
     record_location,
     release_assignment,
@@ -615,3 +616,89 @@ def test_dispatch_api_flow(client: TestClient, db: Session) -> None:
     db.refresh(task)
     assert task.status == DeliveryStatus.ASSIGNED.value
     assert task.assigned_rider_id == rider.id
+
+
+# --- Re-offer after expiry + diagnostics + triggers (2026-12-26) ---
+
+
+def _freshen(db: Session, rider: RiderProfile, at: datetime) -> None:
+    avail = db.get(RiderAvailability, rider.id)
+    avail.last_location_at = at
+    db.commit()
+
+
+def test_expired_offer_reoffers_same_rider_after_cooldown(db: Session) -> None:
+    rider = _rider(db, km_north=0.5)
+    task = _searching_task(db)
+    offer = ensure_offer(db, task, config=CONFIG, now=NOW)
+    assert offer is not None and offer.rider_id == rider.id
+    db.commit()
+    # Expire it (25s life), still inside 60s cooldown: no re-offer.
+    at = NOW + timedelta(seconds=26)
+    _freshen(db, rider, at)
+    assert ensure_offer(db, task, config=CONFIG, now=at) is None
+    db.commit()
+    # Cooldown passed (expiry + 60s): same rider re-offered.
+    at = NOW + timedelta(seconds=86)
+    _freshen(db, rider, at)
+    reoffer = ensure_offer(db, task, config=CONFIG, now=at)
+    db.commit()
+    assert reoffer is not None and reoffer.rider_id == rider.id
+    assert [o.status for o in _offers(db, task)] == ["EXPIRED", "OFFERED"]
+
+
+def test_fresh_rider_preferred_over_reoffer(db: Session) -> None:
+    first = _rider(db, km_north=0.5)
+    task = _searching_task(db)
+    ensure_offer(db, task, config=CONFIG, now=NOW)
+    db.commit()
+    at = NOW + timedelta(seconds=90)
+    _freshen(db, first, at)
+    fresh = _rider(db, km_north=3.0)
+    _freshen(db, fresh, at)
+    offer = ensure_offer(db, task, config=CONFIG, now=at)
+    db.commit()
+    assert offer is not None and offer.rider_id == fresh.id
+
+
+def test_location_post_triggers_offer_without_sweep(db: Session) -> None:
+    rider = _rider(db, km_north=0.5, location_age_seconds=300)
+    task = _searching_task(db)
+    assert ensure_offer(db, task, config=CONFIG, now=NOW) is None
+    db.commit()
+    record_location(
+        db, rider=rider, latitude=PICKUP_LAT + 0.0045,
+        longitude=PICKUP_LNG, config=CONFIG, now=NOW,
+    )
+    db.commit()
+    offers = _offers(db, task)
+    assert len(offers) == 1 and offers[0].status == "OFFERED"
+    assert offers[0].rider_id == rider.id
+
+
+def test_going_online_triggers_offer_without_sweep(db: Session) -> None:
+    rider = _rider(db, km_north=0.5, online=False)
+    task = _searching_task(db)
+    assert ensure_offer(db, task, config=CONFIG, now=NOW) is None
+    db.commit()
+    set_availability(db, rider=rider, is_online=True, config=CONFIG, now=NOW)
+    db.commit()
+    offers = _offers(db, task)
+    assert len(offers) == 1 and offers[0].rider_id == rider.id
+
+
+def test_eligibility_diagnostics_names_each_blocking_reason(db: Session) -> None:
+    stale = _rider(db, km_north=0.5, location_age_seconds=112)
+    offline = _rider(db, km_north=0.5, online=False)
+    far = _rider(db, km_north=20.0)
+    ok = _rider(db, km_north=0.5)
+    task = _searching_task(db)
+    rows = {r["rider_id"]: r for r in eligibility_diagnostics(
+        db, task, config=CONFIG, now=NOW)}
+    assert rows[ok.id]["eligible"] is True
+    assert rows[ok.id]["reasons"] == []
+    assert any("stale" in x for x in rows[stale.id]["reasons"])
+    assert rows[stale.id]["location_age_seconds"] == 112
+    assert "Offline" in rows[offline.id]["reasons"]
+    assert any("Too far" in x for x in rows[far.id]["reasons"])
+    assert rows[far.id]["distance_to_pickup_m"] > 7000

@@ -26,6 +26,8 @@ from app.modules.courier.service import (
     get_owned_order,
     list_owned_orders,
 )
+from app.modules.deliveries.models import DeliveryTask
+from app.modules.dispatch.service import DispatchConfig, ensure_offer
 from app.modules.identity.dependencies import get_current_user
 from app.modules.identity.models import User
 from app.modules.money.config import MoneyConfig
@@ -161,6 +163,17 @@ def confirm_courier_order(
     except CourierError as error:
         db.rollback()
         raise _raise(error) from error
+    # Offer immediately on confirm; don't wait for the sweep tick.
+    # Idempotent, so idempotent-confirm replays are safe too.
+    task = db.get(DeliveryTask, result.order.delivery_task_id)
+    if task is not None and task.status == "SEARCHING":
+        try:
+            with db.begin_nested():
+                ensure_offer(
+                    db, task, config=DispatchConfig.from_settings(settings)
+                )
+        except Exception:  # noqa: BLE001 - sweep retries; booking stands
+            pass
     db.commit()
     db.refresh(result.order)
     return _order_response(

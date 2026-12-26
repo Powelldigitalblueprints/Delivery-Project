@@ -61,6 +61,9 @@ class Settings(BaseSettings):
     dispatch_location_freshness_seconds: int = 60
     dispatch_location_history_throttle_seconds: int = 30
     dispatch_sweep_batch_size: int = 100
+    # Expired (unseen) offers may be re-offered to the same rider after
+    # this cooldown when nobody else is eligible; declines never re-offer.
+    dispatch_reoffer_cooldown_seconds: int = 60
 
     # Rider job flow (slice 5): pickup-code / delivery-PIN attempts are
     # capped, then the code locks until support unlocks it (design §2).

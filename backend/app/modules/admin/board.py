@@ -20,6 +20,7 @@ from app.modules.deliveries.state_machine import (
     DeliveryStatus,
 )
 from app.modules.dispatch.models import DispatchOffer, RiderAvailability
+from app.modules.dispatch.service import DispatchConfig, eligibility_diagnostics
 from app.modules.money.config import MoneyConfig
 from app.modules.money.models import CodCollection
 from app.modules.riders.models import RiderDocument, RiderProfile
@@ -290,8 +291,15 @@ def _offer_dicts(db: Session, offers: list[DispatchOffer]) -> list[dict]:
     ]
 
 
-def dispatch_monitor(db: Session, *, limit: int = 100, now: datetime | None = None) -> dict:
+def dispatch_monitor(
+    db: Session,
+    *,
+    limit: int = 100,
+    now: datetime | None = None,
+    config: DispatchConfig | None = None,
+) -> dict:
     now = now or datetime.now(UTC)
+    config = config or DispatchConfig()
     offers = db.scalars(
         select(DispatchOffer)
         .order_by(DispatchOffer.offered_at.desc())
@@ -317,6 +325,37 @@ def dispatch_monitor(db: Session, *, limit: int = 100, now: datetime | None = No
         )
         or 0
     )
+    # Per-searching-task eligibility verdicts: why no offer was made
+    # must be visible, not silent (2026-12-26 smoke diagnosis).
+    searching_rows = db.scalars(
+        select(DeliveryTask)
+        .where(DeliveryTask.status == DeliveryStatus.SEARCHING.value)
+        .order_by(DeliveryTask.searching_started_at.asc())
+        .limit(20)
+    ).all()
+    references: dict[UUID, str | None] = {}
+    order_ids = [t.source_id for t in searching_rows if t.source_id]
+    if order_ids:
+        orders = {
+            o.id: o
+            for o in db.scalars(
+                select(CourierOrder).where(CourierOrder.id.in_(order_ids))
+            ).all()
+        }
+        for task in searching_rows:
+            order = orders.get(task.source_id) if task.source_id else None
+            references[task.id] = order.reference if order else None
+    diagnostics = [
+        {
+            "task_id": task.id,
+            "reference": references.get(task.id),
+            "searching_started_at": _aware(task.searching_started_at),
+            "riders": eligibility_diagnostics(
+                db, task, config=config, now=now
+            ),
+        }
+        for task in searching_rows
+    ]
     return {
         "generated_at": now,
         "online_riders": online,
@@ -325,6 +364,7 @@ def dispatch_monitor(db: Session, *, limit: int = 100, now: datetime | None = No
         "expired_offers": sum(1 for o in offers if o.status == "EXPIRED"),
         "declined_offers": sum(1 for o in offers if o.status == "DECLINED"),
         "offers": _offer_dicts(db, list(offers)),
+        "diagnostics": diagnostics,
     }
 
 

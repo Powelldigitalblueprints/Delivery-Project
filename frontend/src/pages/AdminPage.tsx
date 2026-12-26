@@ -14,6 +14,7 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } fro
 import { api, API_MODE, ApiError } from "../api";
 import type {
   AdminBoard, AdminRiderResponse, AuditEntry, ClaimResponse,
+  DispatchMonitor,
   CodCollectionResponse, ContactReveal, LockedCodeItem,
   PaymentIntentResponse, PricingConfigResponse, ReconciliationResponse,
   WebhookEventResponse, WithoutPinItem,
@@ -43,6 +44,7 @@ const pillCls = (s: string) =>
 export default function AdminPage() {
   const [tab, setTab] = useState<Tab>("board");
   const [board, setBoard] = useState<AdminBoard | null>(null);
+  const [monitor, setMonitor] = useState<DispatchMonitor | null>(null);
   const [boardGap, setBoardGap] = useState<string | null>(null);
   const [riders, setRiders] = useState<AdminRiderResponse[]>([]);
   const [locked, setLocked] = useState<LockedCodeItem[]>([]);
@@ -76,6 +78,7 @@ export default function AdminPage() {
     };
     await Promise.all([
       settle(api.getBoard(), setBoard),
+      settle(api.getDispatchMonitor(), setMonitor),
       settle(api.listAdminRiders(), setRiders),
       settle(api.listLockedCodes(), setLocked),
       settle(api.listWithoutPin(true), setWithoutPin),
@@ -192,8 +195,30 @@ export default function AdminPage() {
                 </tr>)}
               </tbody></table>
               <p className="hint">Sequential offers, 25s each, rings 2/4/7 km,
-                10-min no-rider expiry (D5). Live monitor endpoint is a
-                backend gap — SAMPLE in mock mode.</p>
+                10-min no-rider expiry (D5). Expired offers re-offer after
+                60s cooldown when nobody else is eligible; declines never
+                re-offer.</p>
+              {monitor && monitor.diagnostics.length === 0 &&
+                <p className="hint">No searching tasks — no eligibility
+                  diagnostics to show.</p>}
+              {monitor?.diagnostics.map((d) => (
+                <div key={d.taskId}>
+                  <h3>{d.reference ?? d.taskId} — why no offer?</h3>
+                  <table><thead><tr><th>Rider</th><th>Verdict</th>
+                    <th>Location age</th><th>Distance</th></tr></thead>
+                  <tbody>
+                    {d.riders.map((r) => <tr key={r.riderId}>
+                      <td>{r.riderName}</td>
+                      <td>{r.eligible
+                        ? <span className="pill">ELIGIBLE{r.isReoffer ? " (re-offer)" : ""}</span>
+                        : r.reasons.join("; ")}</td>
+                      <td>{r.locationAgeSeconds === null ? "—"
+                        : `${r.locationAgeSeconds}s`}</td>
+                      <td>{r.distanceToPickupM === null ? "—"
+                        : `${(r.distanceToPickupM / 1000).toFixed(1)} km`}</td>
+                    </tr>)}
+                  </tbody></table>
+                </div>))}
             </section>
           </>}
           <OpsQueues locked={locked} withoutPin={withoutPin} busy={busy}
