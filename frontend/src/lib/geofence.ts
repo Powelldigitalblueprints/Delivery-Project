@@ -46,4 +46,6 @@ export const PRESET_PLACES = [
   { area: "Airport Residential", label: "Airport Residential", latitude: 5.603, longitude: -0.187 },
   { area: "Airport City", label: "Airport City", latitude: 5.605, longitude: -0.171 },
   { area: "Ridge", label: "Ridge", latitude: 5.570, longitude: -0.193 },
+  { area: "Teshie", label: "Teshie", latitude: 5.588, longitude: -0.108 },
+  { area: "Nungua", label: "Nungua", latitude: 5.603, longitude: -0.083 },
 ] as const;

@@ -10,7 +10,7 @@
  * Remaining gap: rider document access needs a storage provider
  * (501 fail-closed). Mock mode supplies rich SAMPLE data.
  */
-import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, API_MODE, ApiError } from "../api";
 import type {
   AdminBoard, AdminRiderResponse, AuditEntry, ClaimResponse,
@@ -104,9 +104,14 @@ export default function AdminPage() {
       if (e instanceof ApiError) setErrorStatus(e.status);
     } finally { setBusy(false); }
   };
+  const reasonRef = useRef<HTMLInputElement>(null);
   const needReason = () => {
     if (!reasonValid(reason)) {
       setError("Enter a reason (min 3 characters) — admin actions are audited.");
+      // Reason box is at the top, buttons at the bottom: bring the box
+      // to the admin instead of failing silently off-screen.
+      reasonRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+      reasonRef.current?.focus({ preventScroll: true });
       return false;
     }
     return true;
@@ -150,7 +155,7 @@ export default function AdminPage() {
           </button>))}
       </div>
       <label>Reason for audited actions
-        <input value={reason} onChange={(e) => setReason(e.target.value)}
+        <input ref={reasonRef} value={reason} onChange={(e) => setReason(e.target.value)}
           placeholder="Required for suspend / force / reassign / unlock / disposition" />
       </label>
 
@@ -206,6 +211,10 @@ export default function AdminPage() {
           {boardGap && <div className="warn"><strong>Task list gap:</strong>
             {" "}{boardGap} Force/reassign below still work by task ID from
             ops queues in live mode.</div>}
+          {board && board.tasks.length === 0 && (
+            <section className="card"><p className="hint">
+              No active tasks. Expired, cancelled and delivered orders leave
+              this list — check My orders for their final status.</p></section>)}
           {board?.tasks.map((t) => (
             <section className="card" key={t.taskId}>
               <div className="row"><h3>{t.reference}</h3>
@@ -229,6 +238,9 @@ export default function AdminPage() {
                 {e.note && <div className="hint">{e.note}</div>}</li>)}
             </ol>
             <h3>Force transition (audited)</h3>
+            {!reasonValid(reason) && <p className="warn" role="alert">
+              Type a reason in the box at the top first (min 3 characters) —
+              these buttons do nothing without it.</p>}
             <div className="row">
               {forceableTargets(task.status).map((to) => (
                 <button key={to} className="btn ghost" disabled={busy}
