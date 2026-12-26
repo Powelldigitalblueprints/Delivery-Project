@@ -85,12 +85,26 @@ class Settings(BaseSettings):
     # (link becomes {base}/track/{token}); unset = token only, no URL.
     tracking_share_base_url: str | None = None
 
-    # Private object storage (rider documents / proof photos). No
-    # provider is configured yet: presign endpoints fail closed 501
+    # Private object storage (rider documents / proof photos).
+    # Default "none": presign endpoints fail closed 501
     # (app.modules.storage) instead of inventing public URLs.
+    # "s3" = any S3-compatible private bucket (Cloudflare R2 /
+    # Backblaze B2 / AWS S3 by env only); incomplete config also
+    # fails closed. Abdul enters keys in the deployment environment
+    # himself — never in git. Bucket-scoped, least-privilege keys.
     storage_provider: str = "none"
     storage_bucket: str | None = None
+    # R2: https://<account_id>.r2.cloudflarestorage.com
+    # B2: https://s3.<region>.backblazeb2.com
+    # AWS: leave unset, set storage_region. Must be https://
+    # (http://localhost allowed for local dev/test only).
+    storage_endpoint_url: str | None = None
+    storage_region: str = "auto"  # R2: auto; B2/AWS: bucket region
+    storage_access_key_id: str | None = None
+    storage_secret_access_key: str | None = None
+    # Clamped to 60-3600s in app.modules.storage whatever is set.
     storage_presign_ttl_seconds: int = 900
+    storage_force_path_style: bool = False
 
     # Money / COD. F5 Bachs is config-gated and disabled by default;
     # Abdul enters keys/secrets in the deployment environment himself.
