@@ -225,6 +225,24 @@ class AdminTaskDetailResponse(BoardTaskResponse):
     cod_collection: AdminCodCollectionView | None
 
 
+class RiderEligibilityResponse(BaseModel):
+    rider_id: UUID
+    rider_name: str
+    eligible: bool
+    is_reoffer: bool
+    reasons: list[str]
+    is_online: bool
+    location_age_seconds: int | None
+    distance_to_pickup_m: int | None
+
+
+class TaskDiagnosticsResponse(BaseModel):
+    task_id: UUID
+    reference: str | None
+    searching_started_at: datetime | None
+    riders: list[RiderEligibilityResponse]
+
+
 class DispatchMonitorResponse(BaseModel):
     generated_at: datetime
     online_riders: int
@@ -233,6 +251,7 @@ class DispatchMonitorResponse(BaseModel):
     expired_offers: int
     declined_offers: int
     offers: list[DispatchOfferViewResponse]
+    diagnostics: list[TaskDiagnosticsResponse] = []
 
 
 class PricingConfigResponse(BaseModel):

@@ -415,7 +415,9 @@ def dispatch_monitor_view(
     actor: User = Depends(require_permission(PERMISSION_DELIVERIES_OPS)),
     db: Session = Depends(get_db),
 ) -> DispatchMonitorResponse:
-    payload = dispatch_monitor(db, limit=limit)
+    payload = dispatch_monitor(
+        db, limit=limit, config=DispatchConfig.from_settings(get_settings())
+    )
     record_admin_audit(
         db, actor_user_id=actor.id, action="DISPATCH_MONITOR_VIEWED",
         entity_type="DISPATCH_OFFER",

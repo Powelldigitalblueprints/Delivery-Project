@@ -61,6 +61,21 @@ export interface AdminBoard {
   riders: BoardRider[]; tasks: BoardTask[]; offers: DispatchOfferView[];
   generatedAt: string;
 }
+/** GET /admin/ops/dispatch-monitor diagnostics: why each rider is or
+ *  is not eligible for a SEARCHING task (no phone/address/coords). */
+export interface RiderEligibility {
+  riderId: string; riderName: string; eligible: boolean;
+  isReoffer: boolean; reasons: string[]; isOnline: boolean;
+  locationAgeSeconds: number | null; distanceToPickupM: number | null;
+}
+export interface TaskDiagnostics {
+  taskId: string; reference: string | null;
+  searchingStartedAt: string | null; riders: RiderEligibility[];
+}
+export interface DispatchMonitor {
+  onlineRiders: number; searchingTasks: number; liveOffers: number;
+  diagnostics: TaskDiagnostics[];
+}
 
 export interface AdminAlert {
   id: string; severity: "critical" | "warning"; kind: string;

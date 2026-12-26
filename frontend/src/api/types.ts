@@ -267,8 +267,9 @@ export interface YenkoPaApi extends AdminApi {
 }
 
 /* ---- F4 admin contracts (slice 8 + money/claims, verified 2026-12-24) ---- */
-import type { AdminBoard } from "../lib/admin";
-export type { AdminBoard, BoardRider, BoardTask, DispatchOfferView } from "../lib/admin";
+import type { AdminBoard, DispatchMonitor } from "../lib/admin";
+export type { AdminBoard, BoardRider, BoardTask, DispatchMonitor,
+  DispatchOfferView, RiderEligibility, TaskDiagnostics } from "../lib/admin";
 
 export interface AdminRiderResponse extends RiderProfileResponse {
   reviewed_by: string | null;
@@ -372,6 +373,8 @@ export interface PricingConfigResponse {
 export interface AdminApi {
   /** GET /admin/ops/board (deliveries.ops). */
   getBoard(): Promise<AdminBoard>;
+  /** GET /admin/ops/dispatch-monitor (deliveries.ops). */
+  getDispatchMonitor(): Promise<DispatchMonitor>;
   /** GET /admin/ops/pricing-config (deliveries.ops, read-only). */
   getPricingConfig(): Promise<PricingConfigResponse>;
   listAdminRiders(status?: string): Promise<AdminRiderResponse[]>;

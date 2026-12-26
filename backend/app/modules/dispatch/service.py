@@ -76,6 +76,7 @@ class DispatchConfig:
     location_freshness_seconds: int = 60
     location_history_throttle_seconds: int = 30
     sweep_batch_size: int = 100
+    reoffer_cooldown_seconds: int = 60
     # Slice 7 money/COD gating config (decision D9 (settled 2026-12-23) defaults).
     money: MoneyConfig = field(default_factory=MoneyConfig)
 
@@ -90,6 +91,7 @@ class DispatchConfig:
                 settings.dispatch_location_history_throttle_seconds
             ),
             sweep_batch_size=settings.dispatch_sweep_batch_size,
+            reoffer_cooldown_seconds=settings.dispatch_reoffer_cooldown_seconds,
             money=MoneyConfig.from_settings(settings),
         )
 
@@ -191,6 +193,38 @@ def _has_active_delivery(db: Session, rider_id: UUID) -> bool:
     )
 
 
+def offer_searching_tasks(
+    db: Session, *, config: DispatchConfig, now: datetime | None = None
+) -> int:
+    """Offer SEARCHING tasks now instead of waiting for the sweep.
+
+    Called on courier confirm (endpoint), rider going online and rider
+    location posts, so a fresh rider/order pair matches immediately.
+    ``ensure_offer`` is idempotent (live-offer check + one-live-offer
+    unique index), so racing the sweep is safe. Returns offers made.
+    """
+    now = now or datetime.now(UTC)
+    tasks = db.scalars(
+        select(DeliveryTask)
+        .where(DeliveryTask.status == DeliveryStatus.SEARCHING.value)
+        .order_by(
+            DeliveryTask.searching_started_at.asc(), DeliveryTask.created_at.asc()
+        )
+        .limit(config.sweep_batch_size)
+    ).all()
+    made = 0
+    for task in tasks:
+        # A dispatch hiccup must never break the rider heartbeat /
+        # availability call that triggered this; the sweep retries.
+        try:
+            with db.begin_nested():
+                if ensure_offer(db, task, config=config, now=now) is not None:
+                    made += 1
+        except Exception:  # noqa: BLE001 - sweep is the backstop
+            continue
+    return made
+
+
 def set_availability(
     db: Session,
     *,
@@ -233,6 +267,9 @@ def set_availability(
             task = db.get(DeliveryTask, live.task_id)
             if task is not None:
                 ensure_offer(db, task, config=config, now=now)
+    elif is_online:
+        # A rider coming online may match a waiting SEARCHING task.
+        offer_searching_tasks(db, config=config, now=now)
     return availability
 
 
@@ -277,6 +314,10 @@ def record_location(
             )
         )
         db.flush()
+    if availability.is_online:
+        # Fresh fix may make this rider eligible for a waiting task
+        # (or eligible again for a re-offer after cooldown).
+        offer_searching_tasks(db, config=config, now=now)
     return availability
 
 
@@ -286,6 +327,9 @@ class Candidate:
     distance_m: int
     ring_m: int
     idle_since: datetime
+    # True when this rider's earlier offer on the task expired unseen
+    # and the re-offer cooldown has passed; fresh riders rank first.
+    is_reoffer: bool = False
 
 
 def _task_order(db: Session, task: DeliveryTask) -> CourierOrder | None:
@@ -310,15 +354,47 @@ def _cod_cash_blocked(
     return not eligible
 
 
+def _prior_offer_state(
+    db: Session, task: DeliveryTask, *, config: DispatchConfig, now: datetime
+) -> dict[UUID, str]:
+    """Per-rider prior-offer verdict for this task.
+
+    DECLINED / CANCELLED / ACCEPTED (released) -> excluded forever.
+    EXPIRED -> REOFFERABLE once the cooldown since expiry has passed,
+    COOLDOWN until then. Latest offer per rider wins.
+    """
+    offers = db.scalars(
+        select(DispatchOffer)
+        .where(DispatchOffer.task_id == task.id)
+        .order_by(DispatchOffer.offered_at.asc())
+    ).all()
+    state: dict[UUID, str] = {}
+    cooldown = timedelta(seconds=config.reoffer_cooldown_seconds)
+    for offer in offers:
+        if offer.status == "EXPIRED":
+            expired_at = _aware(offer.responded_at) or _aware(offer.expires_at)
+            state[offer.rider_id] = (
+                "REOFFERABLE"
+                if expired_at is not None and now - expired_at >= cooldown
+                else "COOLDOWN"
+            )
+        elif offer.status in ("DECLINED", "CANCELLED", "ACCEPTED"):
+            state[offer.rider_id] = offer.status
+    return state
+
+
 def _eligible_candidates(
     db: Session, task: DeliveryTask, *, config: DispatchConfig, now: datetime
 ) -> list[Candidate]:
     """Eligible riders for ``task``, best first (design §3).
 
     Eligible: APPROVED, online, location fresh, an active vehicle, no
-    active delivery, not already holding a live offer, and not previously
-    offered this task (declined/expired/cancelled riders are not
-    re-offered the same task in v1).
+    active delivery, and not already holding a live offer. Riders who
+    declined (or cancelled/accepted-then-released) this task are never
+    re-offered it; a rider whose offer merely EXPIRED unseen may be
+    re-offered after ``reoffer_cooldown_seconds``, ranked behind every
+    fresh candidate so re-offer only happens when nobody else is
+    eligible.
     """
     if task.pickup_latitude is None or task.pickup_longitude is None:
         return []
@@ -327,9 +403,8 @@ def _eligible_candidates(
     fresh_after = now - timedelta(seconds=config.location_freshness_seconds)
     max_ring_m = max(config.ring_radii_m)
 
-    previously_offered = select(DispatchOffer.rider_id).where(
-        DispatchOffer.task_id == task.id
-    )
+    prior = _prior_offer_state(db, task, config=config, now=now)
+    excluded = [rid for rid, state in prior.items() if state != "REOFFERABLE"]
     holding_live_offer = select(DispatchOffer.rider_id).where(
         DispatchOffer.status == "OFFERED"
     )
@@ -353,7 +428,7 @@ def _eligible_candidates(
                     [status.value for status in ACTIVE_ASSIGNMENT_STATUSES]
                 ),
             ),
-            RiderProfile.id.not_in(previously_offered),
+            RiderProfile.id.not_in(excluded) if excluded else True,
             RiderProfile.id.not_in(holding_live_offer),
         )
     )
@@ -409,10 +484,12 @@ def _eligible_candidates(
                 distance_m=distance_m,
                 ring_m=ring_m,
                 idle_since=idle_since,
+                is_reoffer=prior.get(rider.id) == "REOFFERABLE",
             )
         )
     candidates.sort(
         key=lambda c: (
+            c.is_reoffer,
             c.ring_m,
             c.distance_m // _FAIRNESS_BUCKET_M,
             c.idle_since,
@@ -420,6 +497,136 @@ def _eligible_candidates(
         )
     )
     return candidates
+
+
+def eligibility_diagnostics(
+    db: Session,
+    task: DeliveryTask,
+    *,
+    config: DispatchConfig,
+    now: datetime | None = None,
+    rider_limit: int = 200,
+) -> list[dict]:
+    """Why each rider is / is not eligible for a SEARCHING task.
+
+    Admin-only diagnostics (endpoint is permission-gated + audited):
+    rider name and verdict only — no phone, no street address, no
+    exact coordinates (distance to pickup is enough to act on).
+    Mirrors ``_eligible_candidates`` gates one by one.
+    """
+    now = now or datetime.now(UTC)
+    order = _task_order(db, task)
+    prior = _prior_offer_state(db, task, config=config, now=now)
+    max_ring_m = max(config.ring_radii_m)
+    riders = db.scalars(
+        select(RiderProfile)
+        .where(RiderProfile.status != "REJECTED")
+        .order_by(RiderProfile.created_at.asc())
+        .limit(rider_limit)
+    ).all()
+    availability = {
+        a.rider_id: a for a in db.scalars(select(RiderAvailability)).all()
+    }
+    vehicle_riders = set(
+        db.scalars(
+            select(RiderVehicle.rider_id).where(
+                RiderVehicle.is_active.is_(True)
+            )
+        ).all()
+    )
+    active_riders = set(
+        db.scalars(
+            select(DeliveryTask.assigned_rider_id).where(
+                DeliveryTask.assigned_rider_id.is_not(None),
+                DeliveryTask.status.in_(
+                    [s.value for s in ACTIVE_ASSIGNMENT_STATUSES]
+                ),
+            )
+        ).all()
+    )
+    holding_live = set(
+        db.scalars(
+            select(DispatchOffer.rider_id).where(
+                DispatchOffer.status == "OFFERED"
+            )
+        ).all()
+    )
+    out: list[dict] = []
+    for rider in riders:
+        avail = availability.get(rider.id)
+        reasons: list[str] = []
+        if rider.status != "APPROVED":
+            reasons.append(f"Not approved ({rider.status})")
+        is_online = bool(avail and avail.is_online)
+        if not is_online:
+            reasons.append("Offline")
+        last_at = _aware(avail.last_location_at) if avail else None
+        age = int((now - last_at).total_seconds()) if last_at else None
+        if last_at is None:
+            reasons.append("No location fix yet")
+        elif age is not None and age > config.location_freshness_seconds:
+            reasons.append(
+                f"Location stale ({age}s old, needs "
+                f"≤{config.location_freshness_seconds}s)"
+            )
+        if rider.id not in vehicle_riders:
+            reasons.append("No active vehicle")
+        if rider.id in active_riders:
+            reasons.append("On an active delivery")
+        if rider.id in holding_live:
+            reasons.append("Holding a live offer")
+        state = prior.get(rider.id)
+        if state == "DECLINED":
+            reasons.append("Declined this task (never re-offered)")
+        elif state == "COOLDOWN":
+            reasons.append(
+                "Offer expired; re-offer cooldown "
+                f"({config.reoffer_cooldown_seconds}s) not yet passed"
+            )
+        elif state in ("CANCELLED", "ACCEPTED"):
+            reasons.append("Previously offered this task (excluded)")
+        distance_m: int | None = None
+        if (
+            avail is not None
+            and avail.last_latitude is not None
+            and avail.last_longitude is not None
+            and task.pickup_latitude is not None
+            and task.pickup_longitude is not None
+        ):
+            distance_m = _haversine_m(
+                float(avail.last_latitude),
+                float(avail.last_longitude),
+                float(task.pickup_latitude),
+                float(task.pickup_longitude),
+            )
+            if distance_m > max_ring_m:
+                reasons.append(
+                    f"Too far from pickup ({distance_m} m, max ring "
+                    f"{max_ring_m} m)"
+                )
+        if order is not None and order.payment_method == "COD_CASH":
+            cod_state = rider_cod_state(
+                db, rider=rider, config=config.money, now=now
+            )
+            eligible, reason = cod_state.eligible_for(
+                order.cod_amount_pesewas
+            )
+            if not eligible:
+                reasons.append(f"COD cash blocked: {reason}")
+        out.append(
+            {
+                "rider_id": rider.id,
+                "rider_name": f"{rider.first_name} {rider.last_name}",
+                "eligible": not reasons,
+                "is_reoffer": state == "REOFFERABLE" and not reasons,
+                "reasons": reasons,
+                "is_online": is_online,
+                "location_age_seconds": age,
+                "distance_to_pickup_m": distance_m,
+            }
+        )
+    out.sort(key=lambda r: (not r["eligible"], r["rider_name"]))
+    return out
 
 
 def _live_offer_for_task(db: Session, task_id: UUID) -> DispatchOffer | None:

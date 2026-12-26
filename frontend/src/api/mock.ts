@@ -601,6 +601,14 @@ export function createMockApi(): YenkoPaApi {
         riders: board.riders.map((r) => ({ ...r })),
         tasks: board.tasks.map((t) => ({ ...t })),
         offers: board.offers.map((o) => ({ ...o })) }; },
+    async getDispatchMonitor() { await delay(80); return {
+      onlineRiders: 1, searchingTasks: 1, liveOffers: 0,
+      diagnostics: [{ taskId: "sample-task", reference: "PD-SAMPLE",
+        searchingStartedAt: new Date().toISOString(),
+        riders: [{ riderId: "sample-rider", riderName: "Sample Rider",
+          eligible: false, isReoffer: false, isOnline: true,
+          reasons: ["Location stale (112s old, needs ≤60s)"],
+          locationAgeSeconds: 112, distanceToPickupM: 900 }] }] }; },
     async getPricingConfig() { await delay(80); return {
       pricing_version: "aggressive-v1", base_fare_pesewas: 1000,
       per_km_pesewas: 200, minimum_fare_pesewas: 1600,
