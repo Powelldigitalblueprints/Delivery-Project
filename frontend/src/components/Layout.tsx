@@ -20,15 +20,14 @@ export default function Layout() {
     setAuth((prev) => prev.kind === "signed-in" ? prev : { kind: "checking" });
     try {
       const me = await api.me();
-      if (getAccessToken() !== tokenAtStart) return; // signed out/switched mid-flight
+      if (getAccessToken() !== tokenAtStart) return;
       setAuth({ kind: "signed-in", label: formatAccountLabel(me.phone_e164, me.display_name) });
     } catch (e) {
       if (getAccessToken() !== tokenAtStart) return;
       if (e instanceof ApiError && isSessionExpired(e.status)) {
-        setAccessToken(null); // also fires AUTH_CHANGED_EVENT
+        setAccessToken(null);
         setAuth({ kind: "signed-out" });
       } else {
-        // Network / cold-start failure: token may still be valid, don't log out.
         setAuth({ kind: "signed-in", label: "Account" });
       }
     }
@@ -55,12 +54,12 @@ export default function Layout() {
     <>
       <header className="topbar">
         <div>
-          <Link className="brand" to="/">Yenko<span>Pa</span></Link>
-          <div className="tagline">let's go well. Pay at the door.</div>
+          <Link className="brand" to="/">YENKO<span>PA</span></Link>
+          <div className="tagline">Let's Get Moving.</div>
         </div>
         <nav className="nav" aria-label="Main">
-          <NavLink to="/book">Book</NavLink>
-          {auth.kind === "signed-out" && <NavLink to="/orders">My orders</NavLink>}
+          <NavLink to="/book">Book a delivery</NavLink>
+          <NavLink to="/orders">My orders</NavLink>
           {auth.kind === "signed-out"
             ? <NavLink to="/auth">Sign in</NavLink>
             : <>
@@ -71,19 +70,17 @@ export default function Layout() {
                   Sign out
                 </button>
               </>}
-          <NavLink to="/rider">Rider</NavLink>
-          <NavLink to="/admin">Admin</NavLink>
         </nav>
       </header>
       {API_MODE === "mock" && (
         <div className="mock-banner" role="status">
-          SAMPLE MODE — demo data only. No real booking, SMS or payment will happen.
+          SAMPLE MODE. Demo data only. No real booking, SMS or payment will happen.
         </div>
       )}
       <Outlet />
       <footer className="footer">
-        YenkoPa pilot: Osu – Cantonments – Labadi – Airport Residential.
-        Price you see is the price — no surge. Included cover up to GH₵250.
+        YENKOPA · Accra pilot service area. Delivery availability and payment options
+        are confirmed during booking.
       </footer>
     </>
   );

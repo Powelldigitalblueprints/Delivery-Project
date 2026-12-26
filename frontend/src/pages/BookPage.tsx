@@ -192,7 +192,7 @@ export default function BookPage() {
   return (
     <main className="wrap">
       <div className="hero"><h1>Send it today. Pay at the door.</h1>
-        <p>YenkoPa — let's go well. Pilot zone: {PILOT_ZONE_NAME}. Base GH₵10 + GH₵2/km, minimum GH₵16. No surge — price you see is the price.</p></div>
+        <p>YENKOPA. Let's Get Moving. Pilot zone: {PILOT_ZONE_NAME}. Base GH₵10 + GH₵2/km, minimum GH₵16. No surge — price you see is the price.</p></div>
       <div className="steps">{STEPS.map((s, i) =>
         <span key={s} className={`step ${i === step ? "on" : ""}`}>{i + 1}. {s}</span>)}</div>
       {!zone.bothInZone && step < 4 && (
