@@ -57,6 +57,22 @@ export function createLiveApi(baseUrl: string): YenkoPaApi {
   }
   const post = <T>(path: string, body: unknown, headers?: Record<string, string>) =>
     call<T>(path, { method: "POST", body: JSON.stringify(body), headers });
+  // Presign (authenticated, purpose+mime allowlisted server-side) then
+  // PUT the file straight to private storage; returns the storage_key.
+  // Backend fails closed 501 STORAGE_NOT_CONFIGURED if unconfigured.
+  async function presignAndPut(file: File, purpose: string,
+      label: string): Promise<string> {
+    const presigned = await post<{ storage_key: string; upload_url: string;
+      method: string; headers: Record<string, string> }>(
+      "/uploads/presign",
+      { purpose, filename: file.name,
+        mime_type: file.type || "application/octet-stream" });
+    const put = await fetch(presigned.upload_url, {
+      method: presigned.method, headers: presigned.headers, body: file });
+    if (!put.ok) throw new ApiError(put.status,
+      `${label} upload failed — try again on a better connection.`);
+    return presigned.storage_key;
+  }
 
   return {
     mode: "live",
@@ -146,18 +162,10 @@ export function createLiveApi(baseUrl: string): YenkoPaApi {
         "EARNINGS_HISTORY_NOT_AVAILABLE");
     },
     async uploadProofPhoto(file) {
-      // Presign contract is live; backend fails closed 501
-      // STORAGE_NOT_CONFIGURED until a storage provider is set up.
-      const presigned = await post<{ storage_key: string; upload_url: string;
-        method: string; headers: Record<string, string> }>(
-        "/uploads/presign",
-        { purpose: "PROOF_PHOTO", filename: file.name,
-          mime_type: file.type || "application/octet-stream" });
-      const put = await fetch(presigned.upload_url, {
-        method: presigned.method, headers: presigned.headers, body: file });
-      if (!put.ok) throw new ApiError(put.status,
-        "Photo upload failed — try again on a better connection.");
-      return presigned.storage_key;
+      return presignAndPut(file, "PROOF_PHOTO", "Photo");
+    },
+    async uploadRiderDocument(file) {
+      return presignAndPut(file, "RIDER_DOCUMENT", "Document");
     },
 
     /* F4 admin — board/tasks/dispatch/pricing/audit reads are live
