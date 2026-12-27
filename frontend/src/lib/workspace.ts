@@ -1,0 +1,46 @@
+export type Workspace = "customer" | "rider" | "merchant" | "admin";
+export interface NavItem { to: string; label: string; icon: string }
+export function workspaceForPath(path: string): Workspace {
+  if (path.startsWith("/rider")) return "rider";
+  if (path.startsWith("/admin")) return "admin";
+  if (path.startsWith("/merchant")) return "merchant";
+  return "customer";
+}
+export const WORKSPACE_LABEL: Record<Workspace, string> = {
+  customer: "Customer", rider: "Rider", merchant: "Merchant", admin: "Admin",
+};
+export function bottomNav(ws: Workspace): NavItem[] {
+  switch (ws) {
+    case "rider": return [
+      { to: "/rider", label: "Dashboard", icon: "bike" },
+      { to: "/book", label: "Book", icon: "box" },
+      { to: "/orders", label: "Orders", icon: "list" },
+      { to: "/auth", label: "Account", icon: "user" }];
+    case "admin": return [
+      { to: "/admin", label: "Operations", icon: "grid" },
+      { to: "/orders", label: "Orders", icon: "list" },
+      { to: "/rider", label: "Rider", icon: "bike" },
+      { to: "/", label: "Home", icon: "home" }];
+    case "merchant": return [
+      { to: "/merchant", label: "Overview", icon: "grid" },
+      { to: "/book", label: "Send", icon: "box" },
+      { to: "/orders", label: "Orders", icon: "list" },
+      { to: "/auth", label: "Account", icon: "user" }];
+    default: return [
+      { to: "/", label: "Home", icon: "home" },
+      { to: "/book", label: "Book", icon: "box" },
+      { to: "/orders", label: "Orders", icon: "list" },
+      { to: "/auth", label: "Account", icon: "user" }];
+  }
+}
+/** Workspace switcher entries a signed-in user may see. Backend still enforces. */
+export function visibleWorkspaces(roles: string[], permissions: string[]): Workspace[] {
+  const out: Workspace[] = ["customer"];
+  if (roles.includes("rider")) out.push("rider");
+  if (roles.includes("merchant")) out.push("merchant");
+  if (roles.includes("admin") || permissions.length > 0) out.push("admin");
+  return out;
+}
+export const WORKSPACE_HOME: Record<Workspace, string> = {
+  customer: "/", rider: "/rider", merchant: "/merchant", admin: "/admin",
+};
