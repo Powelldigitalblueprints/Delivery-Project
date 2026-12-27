@@ -2,11 +2,13 @@ import { useCallback, useEffect, useState } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { api, API_MODE, ApiError, getAccessToken, setAccessToken } from "../api";
 import { AUTH_CHANGED_EVENT, formatAccountLabel, isSessionExpired } from "../lib/auth";
+import { bottomNav, visibleWorkspaces, workspaceForPath, WORKSPACE_HOME, WORKSPACE_LABEL, type Workspace } from "../lib/workspace";
+import { Icon } from "./ui";
 
 type AuthState =
   | { kind: "signed-out" }
   | { kind: "checking" }
-  | { kind: "signed-in"; label: string };
+  | { kind: "signed-in"; label: string; workspaces: Workspace[] };
 
 export default function Layout() {
   const nav = useNavigate();
@@ -21,14 +23,14 @@ export default function Layout() {
     try {
       const me = await api.me();
       if (getAccessToken() !== tokenAtStart) return;
-      setAuth({ kind: "signed-in", label: formatAccountLabel(me.phone_e164, me.display_name) });
+      setAuth({ kind: "signed-in", label: formatAccountLabel(me.phone_e164, me.display_name), workspaces: visibleWorkspaces(me.roles ?? [], me.permissions ?? []) });
     } catch (e) {
       if (getAccessToken() !== tokenAtStart) return;
       if (e instanceof ApiError && isSessionExpired(e.status)) {
         setAccessToken(null);
         setAuth({ kind: "signed-out" });
       } else {
-        setAuth({ kind: "signed-in", label: "Account" });
+        setAuth({ kind: "signed-in", label: "Account", workspaces: ["customer"] });
       }
     }
   }, []);
@@ -77,7 +79,21 @@ export default function Layout() {
           SAMPLE MODE. Demo data only. No real booking, SMS or payment will happen.
         </div>
       )}
+      {auth.kind === "signed-in" && auth.workspaces.length > 1 && (
+        <div className="workspace-bar" aria-label="Workspace">
+          <strong>{WORKSPACE_LABEL[workspaceForPath(location.pathname)]}</strong>
+          {auth.workspaces.map((ws) => (
+            <NavLink key={ws} to={WORKSPACE_HOME[ws]} className={ws === workspaceForPath(location.pathname) ? "active" : ""}>
+              {WORKSPACE_LABEL[ws]}</NavLink>))}
+        </div>
+      )}
       <Outlet />
+      <nav className="bottom-nav" aria-label="Primary">
+        {bottomNav(workspaceForPath(location.pathname)).map((item) => (
+          <NavLink key={item.label} to={item.to} end={item.to === "/"}>
+            <Icon name={item.icon} size={21} /><span>{item.label}</span>
+          </NavLink>))}
+      </nav>
       <footer className="footer">
         YENKOPA · Accra pilot service area. Delivery availability and payment options
         are confirmed during booking.
