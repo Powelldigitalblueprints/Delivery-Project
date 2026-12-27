@@ -54,6 +54,7 @@ export default function Layout() {
 
   return (
     <>
+      <a className="skip-link" href="#main-content">Skip to content</a>
       <header className="topbar">
         <div>
           <Link className="brand" to="/">YENKO<span>PA</span></Link>
@@ -87,7 +88,7 @@ export default function Layout() {
               {WORKSPACE_LABEL[ws]}</NavLink>))}
         </div>
       )}
-      <Outlet />
+      <div id="main-content" tabIndex={-1}><Outlet /></div>
       <nav className="bottom-nav" aria-label="Primary">
         {bottomNav(workspaceForPath(location.pathname)).map((item) => (
           <NavLink key={item.label} to={item.to} end={item.to === "/"}>

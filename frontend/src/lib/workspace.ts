@@ -36,12 +36,22 @@ export function bottomNav(ws: Workspace): NavItem[] {
       { to: "/auth", label: "Account", icon: "user" }];
   }
 }
+/** Admin permissions enforced by backend endpoints (permission-based, no
+ * implicit admin-role shortcut — a delegated ops role may hold one). */
+export const ADMIN_PERMISSIONS = [
+  "riders.review", "merchants.review", "deliveries.ops", "deliveries.audit",
+  "claims.review", "claims.pay", "money.reconcile", "money.payout",
+  "money.refund",
+] as const;
+export function hasAdminAccess(permissions: string[]): boolean {
+  return permissions.some((p) => (ADMIN_PERMISSIONS as readonly string[]).includes(p));
+}
 /** Workspace switcher entries a signed-in user may see. Backend still enforces. */
 export function visibleWorkspaces(roles: string[], permissions: string[]): Workspace[] {
   const out: Workspace[] = ["customer"];
   if (roles.includes("rider")) out.push("rider");
   if (roles.includes("merchant")) out.push("merchant");
-  if (roles.includes("admin") || permissions.length > 0) out.push("admin");
+  if (hasAdminAccess(permissions)) out.push("admin");
   return out;
 }
 export const WORKSPACE_HOME: Record<Workspace, string> = {

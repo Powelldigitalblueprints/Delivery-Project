@@ -1,15 +1,13 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Navigate, useLocation } from "react-router-dom";
 import { api, getAccessToken } from "../api";
+import { hasAdminAccess } from "../lib/workspace";
 
 type AccessState = "checking" | "allowed" | "denied" | "unavailable";
 
-const ADMIN_ROLES = new Set(["admin", "super_admin"]);
-const ADMIN_PERMISSIONS = new Set([
-  "riders.review", "merchants.review", "deliveries.ops", "deliveries.audit",
-  "claims.review", "claims.pay", "money.reconcile", "money.payout",
-  "money.refund",
-]);
+// Backend admin endpoints are permission-based with no implicit admin-role
+// shortcut, so the route gate matches: any admin permission opens the shell
+// (each endpoint still enforces its own permission).
 
 export default function AdminRoute({ children }: { children: ReactNode }) {
   const location = useLocation();
@@ -26,11 +24,7 @@ export default function AdminRoute({ children }: { children: ReactNode }) {
     setAccess("checking");
     api.me().then((user) => {
       if (!active) return;
-      const hasAdminRole = user.roles.some((role) =>
-        ADMIN_ROLES.has(role.toLowerCase()));
-      const hasAdminPermission = user.permissions.some((permission) =>
-        ADMIN_PERMISSIONS.has(permission));
-      setAccess(hasAdminRole && hasAdminPermission ? "allowed" : "denied");
+      setAccess(hasAdminAccess(user.permissions ?? []) ? "allowed" : "denied");
     }).catch(() => {
       if (active) setAccess("unavailable");
     });
