@@ -12,10 +12,11 @@ export const WORKSPACE_LABEL: Record<Workspace, string> = {
 export function bottomNav(ws: Workspace): NavItem[] {
   switch (ws) {
     case "rider": return [
-      { to: "/rider", label: "Dashboard", icon: "bike" },
-      { to: "/book", label: "Book", icon: "box" },
-      { to: "/orders", label: "Orders", icon: "list" },
-      { to: "/auth", label: "Account", icon: "user" }];
+      { to: "/rider", label: "Dashboard", icon: "grid" },
+      { to: "/rider?tab=offers", label: "Offers", icon: "box" },
+      { to: "/rider?tab=active", label: "Active", icon: "bike" },
+      { to: "/rider?tab=earnings", label: "Earnings", icon: "list" },
+      { to: "/rider?tab=profile", label: "Profile", icon: "user" }];
     case "admin": return [
       { to: "/admin", label: "Operations", icon: "grid" },
       { to: "/orders", label: "Orders", icon: "list" },
