@@ -209,3 +209,6 @@ body{font-family:var(--yk-font)}
 .rider-avatar{flex:0 0 56px;height:56px;border-radius:50%;background:var(--yk-forest);color:var(--yk-lime);display:grid;place-items:center;font-size:1.5rem;font-weight:850}
 .plate{display:inline-block;background:#fff7d6;border:1.5px solid #d9b23c;border-radius:8px;padding:.25rem .7rem;font-weight:850;letter-spacing:.08em}
 @media(max-width:760px){.sticky-price{flex-direction:column;align-items:stretch}}
+.rider-next{display:grid;gap:.2rem;border-left:6px solid var(--yk-lime)}
+.rider-next strong{font-size:1.25rem;letter-spacing:-.02em}
+.rider-big{min-height:60px;font-size:1.05rem;font-weight:800}

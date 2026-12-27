@@ -20,6 +20,9 @@ import {
   type LatLng,
 } from "../lib/geo";
 import { PRESET_PLACES } from "../lib/geofence";
+import { useLocation, useNavigate } from "react-router-dom";
+import { RIDER_TABS, riderNextAction, riderTabFromSearch, type RiderTab } from "../lib/riderWorkspace";
+import { EmptyState, KpiCard, Skeleton, StatusBadge } from "../components/ui";
 
 const MapView = lazy(() => import("../components/map/MapView"));
 
@@ -41,6 +44,11 @@ const errMsg = (e: unknown) =>
  * Pilot: keep screen on; background location needs Capacitor (F7).
  */
 export default function RiderPage() {
+  const location = useLocation(); const navigate = useNavigate();
+  const [tab, setTabState] = useState<RiderTab>(() => riderTabFromSearch(location.search));
+  const setTab = (t: RiderTab) => { setTabState(t);
+    navigate(t === "dashboard" ? "/rider" : `/rider?tab=${t}`, { replace: true }); };
+  useEffect(() => { setTabState(riderTabFromSearch(location.search)); }, [location.search]);
   const [profile, setProfile] = useState<RiderProfileResponse | null>(null);
   const [noProfile, setNoProfile] = useState(false);
   const [vehicles, setVehicles] = useState<RiderVehicleResponse[]>([]);
@@ -267,6 +275,8 @@ export default function RiderPage() {
     } finally { setBusy(false); }
   };
 
+  useEffect(() => { if (job) setTabState("active"); }, [job?.task_id]); // eslint-disable-line
+  useEffect(() => { if (offer && !job) setTabState("offers"); }, [offer?.id]); // eslint-disable-line
   const stale = Boolean(online || job) && locationIsStale(lastFixAt, nowMs);
   const fixAge = locationAgeSeconds(lastFixAt, nowMs);
   const capLevel = earnings ? codCapLevel(
@@ -281,6 +291,31 @@ export default function RiderPage() {
         Go online for a 25s offer. Pickup code <strong>2468</strong>, delivery
         PIN <strong>1357</strong>, COD cash Osu → Labadi. No real SMS/payments.</div>}
 
+      <nav className="row" aria-label="Rider sections" role="tablist">
+        {RIDER_TABS.map((t) => <button key={t.id} role="tab" aria-selected={tab === t.id}
+          className={`tabbtn ${tab === t.id ? "active" : ""}`}
+          onClick={() => setTab(t.id)}>{t.label}
+          {t.id === "offers" && offer ? " ●" : ""}</button>)}
+      </nav>
+      <section className="card rider-next" aria-live="polite">
+        <span className="hint">Your next action</span>
+        <strong>{riderNextAction({ online, hasOffer: Boolean(offer),
+          jobStatus: job?.status ?? null,
+          approved: profile?.status === "APPROVED",
+          hasVehicle: vehicles.some((v) => v.is_active), stale })}</strong>
+      </section>
+      {tab === "dashboard" && <>
+      <div className="grid three">
+        <KpiCard label="Status" value={online ? "Online" : "Offline"}
+          hint={profile ? profile.status : "Profile loading"} />
+        <KpiCard label="Earnings owed" value={earnings ? ghs(earnings.earnings_owed_pesewas) : "—"}
+          hint={summary ? `Today ${ghs(summary.todayPesewas)}` : undefined} />
+        <KpiCard label="COD to remit" value={earnings ? ghs(earnings.cod_cash_outstanding_pesewas) : "—"}
+          hint={earnings ? `${earnings.completed_deliveries} completed` : undefined} />
+      </div>
+      {!profile && !noProfile && <Skeleton lines={2} />}
+      </>}
+      {(tab === "dashboard" || tab === "offers" || tab === "active") && (
       <section className="card">
         <div className="row" style={{ justifyContent: "space-between" }}>
           <div>
@@ -328,9 +363,12 @@ export default function RiderPage() {
                 } catch (e) { setFixError(errMsg(e)); }
               } else setMsg("Manual pin cleared — back to GPS.");
             }} />)}
-      </section>
-
-      {offer && secondsLeft > 0 && !job && (
+      </section>)}
+      {(tab === "offers" || tab === "dashboard") && !offer && !job && (
+        <EmptyState title={online ? "No offer right now" : "You are offline"}>
+          {online ? "Sequential offers arrive here with a 25-second countdown."
+            : "Go online on the dashboard to receive offers."}</EmptyState>)}
+      {(tab === "offers" || tab === "dashboard") && offer && secondsLeft > 0 && !job && (
         <section className="card" aria-live="assertive">
           <div className="row" style={{ justifyContent: "space-between" }}>
             <h2>New delivery offer</h2><span className="countdown">{secondsLeft}s</span>
@@ -350,18 +388,19 @@ export default function RiderPage() {
               ? ghs(offer.cod_amount_pesewas) : "Nothing"}</td></tr>
           </tbody></table>
           <div className="row">
-            <button className="btn" disabled={busy} onClick={() => respond(true)}>Accept</button>
-            <button className="btn danger" disabled={busy} onClick={() => respond(false)}>Decline</button>
+            <button className="btn rider-big" disabled={busy} onClick={() => respond(true)}>Accept delivery</button>
+            <button className="btn danger rider-big" disabled={busy} onClick={() => respond(false)}>Decline</button>
           </div>
         </section>
       )}
-      {online && !offer && !job &&
+      {online && !offer && !job && tab !== "offers" && tab !== "dashboard" &&
         <p className="hint">Waiting for offers (rings 2/4/7 km, 10-min search)…</p>}
 
-      {job && <JobFlow job={job} busy={busy} arrivedDropoffAt={arrivedDropoffAt}
+      {(tab === "active" || tab === "dashboard") && job && <JobFlow job={job} busy={busy} arrivedDropoffAt={arrivedDropoffAt}
         nowMs={nowMs} transition={transition} run={run}
         onDone={() => { setJob(null); setArrivedDropoffAt(null); }} />}
 
+      {(tab === "earnings" || tab === "dashboard") && (
       <section className="card">
         <h2>Earnings & COD cash</h2>
         {earnings ? <>
@@ -400,8 +439,8 @@ export default function RiderPage() {
             ))}</tbody></table>
         </> : !isMock && <p className="hint">Today/week/per-job history not in backend
           yet (totals-only endpoint) — flagged, not faked.</p>}
-      </section>
-
+      </section>)}
+      {(tab === "profile" || tab === "dashboard") && (
       <Onboarding profile={profile} noProfile={noProfile} vehicles={vehicles}
         documents={documents} busy={busy} run={run} setMsg={setMsg}
         refresh={async () => {
@@ -409,7 +448,7 @@ export default function RiderPage() {
           setNoProfile(false);
           setVehicles(await api.listVehicles().catch(() => vehicles));
           setDocuments(await api.listDocuments().catch(() => documents));
-        }} />
+        }} />)}
     </main>
   );
 }
@@ -488,7 +527,7 @@ function JobFlow(props: {
     <section className="card" aria-live="polite">
       <div className="row" style={{ justifyContent: "space-between" }}>
         <h2>Current job {job.reference}</h2>
-        <span className="pill">{job.status.replaceAll("_", " ")}</span>
+        <StatusBadge status={job.status} />
       </div>
       <div className="steps">
         {JOB_STEPS.map((s, i) => (
@@ -520,7 +559,7 @@ function JobFlow(props: {
       </tbody></table>
 
       {action === "arrive-pickup" && (
-        <button className="btn block" disabled={busy} onClick={() =>
+        <button className="btn block rider-big" disabled={busy} onClick={() =>
           props.transition((id) => api.arrivePickup(id),
             "Arriving at pickup. Ask sender for pickup code.")}>Arriving pickup</button>)}
       {action === "confirm-pickup" && (
@@ -529,11 +568,11 @@ function JobFlow(props: {
           onSubmit={(code) => props.transition(
             (id) => api.confirmPickup(id, code), "Pickup confirmed. Depart when ready.")} />)}
       {action === "depart" && (
-        <button className="btn block" disabled={busy} onClick={() =>
+        <button className="btn block rider-big" disabled={busy} onClick={() =>
           props.transition((id) => api.depart(id), "En route to dropoff.")}>
           Depart — en route</button>)}
       {action === "arrive-dropoff" && (
-        <button className="btn block" disabled={busy} onClick={() =>
+        <button className="btn block rider-big" disabled={busy} onClick={() =>
           props.transition((id) => api.arriveDropoff(id),
             "Arriving dropoff. Recipient told to have PIN ready.")}>Arriving dropoff</button>)}
       {action === "complete" && (
@@ -609,7 +648,7 @@ function CodeForm({ label, hint, busy, onSubmit }: {
         <strong>Code locked</strong> after {RIDER_RULES.codeMaxAttempts} wrong
         attempts. Contact support/ops to unlock.</div>}
       {error && !attempts?.locked && <p className="err" role="alert">{error}</p>}
-      <button className="btn block" disabled={busy || attempts?.locked}>Verify code</button>
+      <button className="btn block rider-big" disabled={busy || attempts?.locked}>Verify code</button>
     </form>
   );
 }
@@ -758,7 +797,7 @@ function CompleteForm(props: {
         <strong>PIN locked</strong> after {RIDER_RULES.codeMaxAttempts} attempts.
         Contact support/ops, or use flagged without-PIN only if genuine.</div>}
       {error && <p className="err" role="alert">{error}</p>}
-      <button className="btn block" disabled={busy || (attempts?.locked && !withoutPin)
+      <button className="btn block rider-big" disabled={busy || (attempts?.locked && !withoutPin)
         || (job.payment_method === "COD_MOMO" && !codSettled)}
         onClick={submit}>
         {withoutPin ? "Complete without PIN (flagged)" : "Verify PIN & complete"}</button>
