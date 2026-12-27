@@ -267,10 +267,10 @@ export interface YenkoPaApi extends AdminApi {
     reference: string | null): Promise<RemittanceResponse>;
   /** GAP (live throws): no per-job earnings history endpoint yet. */
   getEarningsHistory(): Promise<EarningsHistoryEntry[]>;
-  /** POST /uploads/presign (PROOF_PHOTO) + PUT to private storage;
+  /** POST /uploads multipart proxy (PROOF_PHOTO) to private storage;
    *  returns storage_key. Fails closed if storage unconfigured. */
   uploadProofPhoto(file: File): Promise<string>;
-  /** POST /uploads/presign (RIDER_DOCUMENT) + PUT; returns storage_key
+  /** POST /uploads multipart proxy (RIDER_DOCUMENT); returns storage_key
    *  to submit with submitDocument. Mock returns a SAMPLE key. */
   uploadRiderDocument(file: File): Promise<string>;
   /* F5 Bachs */

@@ -298,6 +298,11 @@ def test_document_access_and_upload_presign_fail_closed(db, client) -> None:
     assert upload.status_code == 501
     assert upload.json()["detail"]["code"] == "STORAGE_NOT_CONFIGURED"
 
+    proxy = client.post("/api/v1/uploads", data={"purpose": "RIDER_DOCUMENT"},
+        files={"file": ("id.pdf", b"%PDF-x", "application/pdf")})
+    assert proxy.status_code == 501
+    assert proxy.json()["detail"]["code"] == "STORAGE_NOT_CONFIGURED"
+
 
 def test_tracking_coords_and_current_job(db, client) -> None:
     rider = _rider(db)

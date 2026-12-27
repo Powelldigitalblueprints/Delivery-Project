@@ -16,11 +16,14 @@ import pytest
 
 from app.modules.storage import (
     MAX_PRESIGN_TTL_SECONDS,
+    MAX_UPLOAD_BYTES,
     MIN_PRESIGN_TTL_SECONDS,
     S3CompatibleStorage,
     StorageError,
     StorageNotConfigured,
     StoragePresignFailed,
+    StorageUploadRejected,
+    StorageUploadTooLarge,
     UnconfiguredStorage,
     clamp_presign_ttl,
     get_storage_provider,
@@ -34,6 +37,7 @@ SECRET = "fake-secret-value-must-never-appear"
 class FakePresignClient:
     def __init__(self, *, fail: bool = False) -> None:
         self.calls: list[tuple[str, dict, int]] = []
+        self.put_calls: list[dict] = []
         self.fail = fail
 
     def generate_presigned_url(self, client_method, Params, ExpiresIn):
@@ -41,6 +45,12 @@ class FakePresignClient:
         if self.fail:
             raise RuntimeError(f"boom {SECRET}")
         return f"https://storage.example.test/{Params['Key']}?sig=fake"
+
+    def put_object(self, **kwargs):
+        self.put_calls.append(kwargs)
+        if self.fail:
+            raise RuntimeError(f"boom {SECRET}")
+        return {"ETag": "fake"}
 
 
 def make_settings(**overrides):
@@ -361,3 +371,38 @@ def test_real_boto3_presign_has_no_checksum_param() -> None:
         owner_user_id=OWNER,
     )
     assert "checksum" not in presigned.upload_url.lower()
+
+
+def test_upload_object_puts_bytes_and_returns_key() -> None:
+    client = FakePresignClient()
+    stored = make_storage(client).upload_object(
+        purpose="RIDER_DOCUMENT", filename="NATIONAL ID.pdf",
+        mime_type="application/pdf", owner_user_id=OWNER, body=b"%PDF-x")
+    assert stored.storage_key.startswith(f"rider_document/{OWNER}/")
+    assert stored.size_bytes == 6
+    assert client.put_calls[0]["Bucket"] == "yenkopa-private-test"
+    assert client.put_calls[0]["Body"] == b"%PDF-x"
+    assert client.put_calls[0]["ContentType"] == "application/pdf"
+
+
+def test_upload_object_rejected_is_named_without_secret() -> None:
+    with pytest.raises(StorageUploadRejected) as caught:
+        make_storage(FakePresignClient(fail=True)).upload_object(
+            purpose="PROOF_PHOTO", filename="door.jpg",
+            mime_type="image/jpeg", owner_user_id=OWNER, body=b"x")
+    assert caught.value.code == "STORAGE_UPLOAD_REJECTED"
+    assert SECRET not in str(caught.value)
+
+
+def test_upload_object_validates_mime_size_and_empty() -> None:
+    storage = make_storage()
+    with pytest.raises(StorageError):
+        storage.upload_object(purpose="PROOF_PHOTO", filename="x.pdf",
+            mime_type="application/pdf", owner_user_id=OWNER, body=b"x")
+    with pytest.raises(StorageUploadTooLarge):
+        storage.upload_object(purpose="PROOF_PHOTO", filename="x.jpg",
+            mime_type="image/jpeg", owner_user_id=OWNER,
+            body=b"x" * (MAX_UPLOAD_BYTES + 1))
+    with pytest.raises(StorageError):
+        storage.upload_object(purpose="PROOF_PHOTO", filename="x.jpg",
+            mime_type="image/jpeg", owner_user_id=OWNER, body=b"")

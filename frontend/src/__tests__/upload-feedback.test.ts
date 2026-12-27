@@ -21,46 +21,28 @@ describe("inferUploadMimeType", () => {
   });
 });
 
-describe("presignAndPut feedback", () => {
+describe("server-side upload proxy", () => {
   afterEach(() => vi.unstubAllGlobals());
-
-  function stubFetch(put: () => Promise<unknown>) {
-    const calls: { url: string; body?: string }[] = [];
-    vi.stubGlobal("localStorage", { getItem: () => "token", setItem: () => {},
-      removeItem: () => {} });
-    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
-      calls.push({ url, body: init?.body as string });
-      if (url.includes("/uploads/presign")) return {
-        ok: true, status: 200,
-        json: async () => ({ storage_key: "rider-document/k.pdf",
-          upload_url: "https://storage.example/put", method: "PUT",
-          headers: { "Content-Type": "application/pdf" } }) };
-      return put();
-    }));
+  function stub(handler:(url:string,init?:RequestInit)=>Promise<unknown>) {
+    const calls:{url:string,init?:RequestInit}[]=[];
+    vi.stubGlobal("localStorage",{getItem:()=>"token",setItem:()=>{},removeItem:()=>{}});
+    vi.stubGlobal("fetch",vi.fn(async(url:string,init?:RequestInit)=>{calls.push({url,init});return handler(url,init);}));
     return calls;
   }
-
-  it("presigns with inferred mime and returns the key on PUT success", async () => {
-    const calls = stubFetch(async () => ({ ok: true, status: 200 }));
-    const api = createLiveApi("https://api.example/api/v1");
-    const file = new File(["x"], "NATIONAL ID.pdf", { type: "" });
-    await expect(api.uploadRiderDocument(file)).resolves.toBe("rider-document/k.pdf");
-    expect(JSON.parse(calls[0].body ?? "{}").mime_type).toBe("application/pdf");
+  it("posts multipart with inferred mime, no presigned PUT", async()=>{
+    const calls=stub(async()=>({ok:true,status:201,json:async()=>({storage_key:"rider_document/k.pdf"})}));
+    const api=createLiveApi("https://api.example/api/v1");
+    await expect(api.uploadRiderDocument(new File(["x"],"NATIONAL ID.pdf",{type:""}))).resolves.toBe("rider_document/k.pdf");
+    expect(calls).toHaveLength(1); expect(calls[0].url).toContain("/uploads");
+    const form=calls[0].init?.body as FormData;
+    expect(form.get("purpose")).toBe("RIDER_DOCUMENT");
+    expect((form.get("file") as File).type).toBe("application/pdf");
+    expect((calls[0].init?.headers as any)["Content-Type"]).toBeUndefined();
   });
-
-  it("names a CORS/network PUT rejection plainly", async () => {
-    stubFetch(async () => { throw new TypeError("Failed to fetch"); });
-    const api = createLiveApi("https://api.example/api/v1");
-    const file = new File(["x"], "card.jpg", { type: "image/jpeg" });
-    await expect(api.uploadRiderDocument(file))
-      .rejects.toThrow("Document upload blocked or failed");
-  });
-
-  it("includes the HTTP status when storage rejects the PUT", async () => {
-    stubFetch(async () => ({ ok: false, status: 403 }));
-    const api = createLiveApi("https://api.example/api/v1");
-    const file = new File(["x"], "card.jpg", { type: "image/jpeg" });
-    await expect(api.uploadRiderDocument(file))
-      .rejects.toThrow("Document upload failed (HTTP 403)");
+  it("surfaces clear server storage error code", async()=>{
+    stub(async()=>({ok:false,status:502,json:async()=>({detail:{code:"STORAGE_UPLOAD_REJECTED",detail:"Storage rejected the upload."}})}));
+    const api=createLiveApi("https://api.example/api/v1");
+    await expect(api.uploadProofPhoto(new File(["x"],"door.jpg",{type:"image/jpeg"})))
+      .rejects.toMatchObject({status:502,code:"STORAGE_UPLOAD_REJECTED"});
   });
 });

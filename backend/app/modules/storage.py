@@ -53,6 +53,7 @@ _ALLOWED_EXTENSIONS = frozenset(_MIME_EXTENSIONS.values()) | {"jpeg"}
 MIN_PRESIGN_TTL_SECONDS = 60
 MAX_PRESIGN_TTL_SECONDS = 3600
 DEFAULT_PRESIGN_TTL_SECONDS = 900
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 
 
 class StorageError(Exception):
@@ -70,6 +71,16 @@ class StoragePresignFailed(StorageError):
     status_code = 502
 
 
+class StorageUploadRejected(StorageError):
+    code = "STORAGE_UPLOAD_REJECTED"
+    status_code = 502
+
+
+class StorageUploadTooLarge(StorageError):
+    code = "UPLOAD_TOO_LARGE"
+    status_code = 413
+
+
 @dataclass(frozen=True)
 class PresignedUpload:
     storage_key: str
@@ -77,6 +88,13 @@ class PresignedUpload:
     method: str
     headers: dict
     expires_at: datetime
+
+
+@dataclass(frozen=True)
+class StoredUpload:
+    storage_key: str
+    mime_type: str
+    size_bytes: int
 
 
 @dataclass(frozen=True)
@@ -94,6 +112,10 @@ class StorageProvider(Protocol):
     def presign_download(self, *, storage_key: str) -> PresignedDownload:
         """Return a short-lived GET URL for a private key."""
 
+    def upload_object(self, *, purpose: str, filename: str, mime_type: str,
+                      owner_user_id: UUID, body: bytes) -> StoredUpload:
+        """Store bytes server-side; return the private key."""
+
 
 class PresignClient(Protocol):
     """The one boto3 S3-client method this module needs.
@@ -105,6 +127,8 @@ class PresignClient(Protocol):
     def generate_presigned_url(
         self, client_method: str, Params: dict, ExpiresIn: int
     ) -> str: ...
+
+    def put_object(self, **kwargs) -> dict: ...
 
 
 class UnconfiguredStorage:
@@ -119,6 +143,12 @@ class UnconfiguredStorage:
     def presign_download(self, **_kwargs) -> PresignedDownload:
         raise StorageNotConfigured(
             "Document access is not configured yet — "
+            "no private storage provider is set up."
+        )
+
+    def upload_object(self, **_kwargs) -> StoredUpload:
+        raise StorageNotConfigured(
+            "Photo/document upload is not configured yet — "
             "no private storage provider is set up."
         )
 
@@ -253,6 +283,27 @@ class S3CompatibleStorage:
             headers={"Content-Type": normalised},
             expires_at=datetime.now(UTC) + timedelta(seconds=self._ttl),
         )
+
+    def upload_object(self, *, purpose: str, filename: str, mime_type: str,
+                      owner_user_id: UUID, body: bytes) -> StoredUpload:
+        normalised = validate_upload(purpose=purpose, mime_type=mime_type)
+        if not body:
+            raise StorageError("The uploaded file is empty.")
+        if len(body) > MAX_UPLOAD_BYTES:
+            raise StorageUploadTooLarge("File is larger than 10 MB.")
+        storage_key = new_storage_key(
+            purpose=purpose, owner_user_id=owner_user_id,
+            filename=filename, mime_type=normalised)
+        try:
+            self._client.put_object(
+                Bucket=self._bucket, Key=storage_key, Body=body,
+                ContentType=normalised, ContentLength=len(body))
+        except Exception as exc:
+            logger.warning("Storage upload rejected (%s).", type(exc).__name__)
+            raise StorageUploadRejected(
+                "Storage rejected the upload. Please retry; "
+                "if it persists, contact support.") from None
+        return StoredUpload(storage_key, normalised, len(body))
 
     def presign_download(self, *, storage_key: str) -> PresignedDownload:
         key = _validate_storage_key(storage_key)
