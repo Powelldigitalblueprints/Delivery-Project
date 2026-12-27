@@ -14,7 +14,7 @@ describe("workspace shells", () => {
   it("bottom nav per workspace has labelled items", () => {
     for (const ws of ["customer", "rider", "merchant", "admin"] as const) {
       const items = bottomNav(ws);
-      expect(items).toHaveLength(ws === "rider" || ws === "admin" ? 5 : 4);
+      expect(items).toHaveLength(ws === "customer" ? 4 : 5);
       expect(items.every((i) => i.label && i.to.startsWith("/"))).toBe(true);
     }
     expect(bottomNav("customer")[1].to).toBe("/book");
