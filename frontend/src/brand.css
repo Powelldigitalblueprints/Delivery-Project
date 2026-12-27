@@ -5,7 +5,7 @@
   --yk-sand: #f6f5ef;
   --yk-paper: #ffffff;
   --yk-ink: #17231f;
-  --yk-muted: #68756f;
+  --yk-muted: #5c6a63; /* AA on sand/white (Phase 6 QA) */
   --yk-border: #e3e9e4;
   --yk-shadow: 0 18px 48px rgba(16, 63, 53, .09);
 }
@@ -220,3 +220,13 @@ body{font-family:var(--yk-font)}
 .admin-kpis{margin:1rem 0}.admin-table-wrap{overflow-x:auto}
 
 .merchant-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:.8rem;margin:.8rem 0}.merchant-form label{display:grid;gap:.3rem;font-weight:700;font-size:.9rem}.merchant-form input,.merchant-form textarea{width:100%}
+
+/* Phase 6 QA: touch targets, skip link, focus */
+.skip-link{position:absolute;left:-9999px;top:0;z-index:50;background:var(--yk-lime);color:var(--yk-forest-deep);padding:.8rem 1.1rem;font-weight:800;border-radius:0 0 14px 0}
+.skip-link:focus{left:0}
+.nav a,.nav-signout{display:inline-flex;align-items:center;min-height:48px}
+.workspace-bar a{display:inline-flex;align-items:center;min-height:48px}
+.tabbtn{min-height:48px}
+.bottom-nav a:focus-visible,.workspace-bar a:focus-visible{outline:3px solid var(--yk-forest);outline-offset:2px}
+#main-content:focus{outline:none}
+@media(max-width:420px){.bottom-nav a{font-size:.68rem;padding-left:.1rem;padding-right:.1rem}}

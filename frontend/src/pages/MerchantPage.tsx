@@ -121,7 +121,7 @@ export default function MerchantPage() {
         <nav className="row filter-row" aria-label="Merchant sections">
           {TABS.map(([id, label]) => (
             <button key={id} className={`tabbtn ${tab === id ? "active" : ""}`}
-              aria-selected={tab === id}
+              aria-current={tab === id ? "page" : undefined}
               onClick={() => setParams(id === "overview" ? {} : { tab: id })}>{label}</button>))}
         </nav>
 
