@@ -213,4 +213,16 @@ describe("mock rider job simulation (SAMPLE)", () => {
     expect(loc.last_location_at).toBeTruthy();
     expect((await api.getEarningsHistory()).length).toBeGreaterThan(0);
   });
+  it("document upload returns a key then submits for review (mock)", async () => {
+    const api = createMockApi();
+    const file = new File(["x"], "ghana-card.pdf", { type: "application/pdf" });
+    const key = await api.uploadRiderDocument(file);
+    expect(key).toContain("sample/rider-document/");
+    const doc = await api.submitDocument({
+      document_type: "GOVERNMENT_ID", storage_key: key,
+      original_filename: file.name, mime_type: file.type, expires_on: null });
+    expect(doc.status).toBe("PENDING");
+    expect(doc.mime_type).toBe("application/pdf");
+    expect((await api.listDocuments())[0].id).toBe(doc.id);
+  });
 });

@@ -140,9 +140,8 @@ export interface RiderVehicleResponse extends RiderVehicleCreate {
 }
 export type RiderDocumentType = "GOVERNMENT_ID" | "DRIVERS_LICENCE"
   | "VEHICLE_REGISTRATION" | "VEHICLE_INSURANCE" | "PROFILE_PHOTO";
-/** NOTE: backend takes a pre-existing private storage_key. There is no
- *  upload/presign endpoint yet — live document + proof-photo upload is
- *  a flagged gap (mock assigns a SAMPLE key). */
+/** storage_key comes from uploadRiderDocument (presign + PUT to
+ *  private storage); mock assigns a SAMPLE key. */
 export interface RiderDocumentCreate {
   document_type: RiderDocumentType; storage_key: string;
   original_filename: string; mime_type: string; expires_on: string | null;
@@ -268,9 +267,12 @@ export interface YenkoPaApi extends AdminApi {
     reference: string | null): Promise<RemittanceResponse>;
   /** GAP (live throws): no per-job earnings history endpoint yet. */
   getEarningsHistory(): Promise<EarningsHistoryEntry[]>;
-  /** POST /uploads/presign — 501 STORAGE_NOT_CONFIGURED until a
-   *  private storage provider is configured (fail closed). */
+  /** POST /uploads/presign (PROOF_PHOTO) + PUT to private storage;
+   *  returns storage_key. Fails closed if storage unconfigured. */
   uploadProofPhoto(file: File): Promise<string>;
+  /** POST /uploads/presign (RIDER_DOCUMENT) + PUT; returns storage_key
+   *  to submit with submitDocument. Mock returns a SAMPLE key. */
+  uploadRiderDocument(file: File): Promise<string>;
   /* F5 Bachs */
   getPaymentConfig(): Promise<PaymentConfigResponse>;
   createPrepaidIntent(orderId: string): Promise<PaymentIntentResponse>;

@@ -644,6 +644,10 @@ export function createMockApi(): YenkoPaApi {
       await delay(80);
       return `sample/proof/${Date.now()}-${file.name.replace(/[^a-z0-9.]+/gi, "-")}`;
     },
+    async uploadRiderDocument(file) {
+      await delay(80);
+      return `sample/rider-document/${Date.now()}-${file.name.replace(/[^a-z0-9.]+/gi, "-")}`;
+    },
 
     /* F4 SAMPLE admin */
     async getBoard() { await delay(150);

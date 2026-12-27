@@ -879,8 +879,7 @@ function Onboarding(props: {
     vehicle_type: "MOTORCYCLE" as RiderVehicleResponse["vehicle_type"],
     make: "", model: "", colour: "", registration_number: "" });
   const [docType, setDocType] = useState<RiderDocumentType>("GOVERNMENT_ID");
-  const [docKey, setDocKey] = useState("");
-  const [docName, setDocName] = useState("");
+  const [docFile, setDocFile] = useState<File | null>(null);
   const set = (k: string, v: string) => setForm((f) => ({ ...f, [k]: v }));
   return (
     <section className="card">
@@ -959,13 +958,15 @@ function Onboarding(props: {
       <form onSubmit={(e) => {
         e.preventDefault();
         props.run(async () => {
-          const key = docKey.trim();
-          if (!key) throw new Error("Document upload needs a storage key until file upload is configured — ask ops.");
+          if (!docFile) throw new Error("Choose a photo or PDF of the document first.");
+          const key = await api.uploadRiderDocument(docFile);
           await api.submitDocument({
             document_type: docType, storage_key: key,
-            original_filename: docName || "document.jpg",
-            mime_type: "image/jpeg", expires_on: null });
-          props.setMsg("Document submitted for review.");
+            original_filename: docFile.name,
+            mime_type: docFile.type || "application/octet-stream",
+            expires_on: null });
+          setDocFile(null);
+          props.setMsg("Document uploaded and submitted for review.");
           await props.refresh();
         });
       }}>
@@ -978,13 +979,13 @@ function Onboarding(props: {
             <option value="VEHICLE_INSURANCE">Vehicle insurance</option>
             <option value="PROFILE_PHOTO">Profile photo</option>
           </select></label>
-          <label>Photo / PDF<input type="file" accept="image/*,application/pdf"
-            onChange={(e) => setDocName(e.target.files?.[0]?.name ?? "")} /></label>
+          <label>Photo / PDF<input type="file" required
+            accept="image/jpeg,image/png,image/webp,application/pdf"
+            onChange={(e) => setDocFile(e.target.files?.[0] ?? null)} /></label>
         </div>
-        {!isMock && <label>Storage key (ops upload — endpoint not built yet)
-          <input value={docKey} placeholder="riders/…"
-            onChange={(e) => setDocKey(e.target.value)} /></label>}
-        {isMock && <p className="hint">SAMPLE storage key assigned in mock mode.</p>}
+        <p className="hint">{isMock
+          ? "SAMPLE upload in mock mode — no file leaves this device."
+          : "Uploads privately for ops review (JPEG, PNG, WebP or PDF)."}</p>
         <button className="btn ghost" disabled={props.busy}>Submit document</button>
       </form>
     </section>
