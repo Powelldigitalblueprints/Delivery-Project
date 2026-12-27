@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { api, API_MODE, ApiError, type CourierOrderResponse, type CourierQuoteCreate, type CourierQuoteResponse, type PaymentConfigResponse } from "../api";
 import { checkZone, PILOT_ZONE_NAME, PRESET_PLACES } from "../lib/geofence";
 import { ghs, pesewasFromGhs, quoteBreakdown, type PaymentMethod } from "../lib/pricing";
@@ -8,7 +8,7 @@ import PinDropPanel from "../components/PinDropPanel";
 import type { PinId } from "../components/map/MapView";
 import type { LatLng } from "../lib/geo";
 
-const STEPS = ["Pickup", "Dropoff", "Package", "Quote & pay", "Confirmed"];
+const STEPS = ["Delivery details", "Quote & pay"];
 const initial: BookingDraft = {
   senderName: "", senderPhone: "", recipientName: "", recipientPhone: "",
   pickupArea: "Osu", pickupAddress: "", pickupLandmark: "",
@@ -22,8 +22,17 @@ const initial: BookingDraft = {
 };
 
 export default function BookPage() {
+  const [params] = useSearchParams();
   const [step, setStep] = useState(0);
-  const [d, setD] = useState<BookingDraft>(initial);
+  const [d, setD] = useState<BookingDraft>(() => {
+    const pick = PRESET_PLACES.find((x) => x.area === params.get("pickup"));
+    const drop = PRESET_PLACES.find((x) => x.area === params.get("dropoff"));
+    const cat = params.get("category");
+    return { ...initial,
+      ...(pick ? { pickupArea: pick.area, pickupLat: pick.latitude, pickupLng: pick.longitude } : {}),
+      ...(drop ? { dropoffArea: drop.area, dropoffLat: drop.latitude, dropoffLng: drop.longitude } : {}),
+      ...(cat ? { category: cat } : {}) };
+  });
   const [declaredGhs, setDeclaredGhs] = useState("");
   const [codGhs, setCodGhs] = useState("");
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -106,7 +115,7 @@ export default function BookPage() {
     if (Object.keys(errs).length) {
       setFatalAuth(false);
       setFatal("Please fix the highlighted field(s) below, then get your exact quote.");
-      setStep(bookingErrorStep(errs)); // jump to the step holding the error
+      setStep(bookingErrorStep(errs) >= 3 ? 1 : 0); // 2-screen: details vs quote
       return;
     }
     setBusy(true); setFatal(""); setFatalAuth(false);
@@ -138,7 +147,7 @@ export default function BookPage() {
           setCheckoutNote("Order created, but MoMo checkout could not start. Keep your PIN below and retry payment from My orders — do not book again.");
         }
       }
-      setOrder(o); setStep(4);
+      setOrder(o); setStep(1);
     } catch (e) { showFatal(e, "Could not confirm."); }
     finally { setBusy(false); }
   }
@@ -148,15 +157,8 @@ export default function BookPage() {
     if (pin === "pickup") { set("pickupLat", pos.latitude); set("pickupLng", pos.longitude); set("pickupArea", "Custom pin"); }
     else { set("dropoffLat", pos.latitude); set("dropoffLng", pos.longitude); set("dropoffArea", "Custom pin"); }
   }
-  function onActivePinChange(pin: PinId) {
-    setActivePin(pin);
-    if (step <= 1) setStep(pin === "pickup" ? 0 : 1);
-  }
-  function goStep(next: number) {
-    setStep(next);
-    if (next === 0) setActivePin("pickup");
-    if (next === 1) setActivePin("dropoff");
-  }
+  function onActivePinChange(pin: PinId) { setActivePin(pin); }
+  function goStep(next: number) { setStep(next); }
   const placeSelect = (which: "pickup" | "dropoff") => (
     <select aria-label={`${which} area`} value={which === "pickup" ? d.pickupArea : d.dropoffArea}
       onChange={(e) => {
@@ -195,21 +197,21 @@ export default function BookPage() {
 
   return (
     <main className="wrap">
-      <div className="hero"><h1>Send it today. Pay at the door.</h1>
+      <div className="hero"><h1>Your Delivery. Your Way.</h1>
         <p>YENKOPA. Let's Get Moving. Pilot zone: {PILOT_ZONE_NAME}. Base GH₵10 + GH₵2/km, minimum GH₵16. No surge — price you see is the price.</p></div>
       <div className="steps">{STEPS.map((s, i) =>
         <span key={s} className={`step ${i === step ? "on" : ""}`}>{i + 1}. {s}</span>)}</div>
-      {!zone.bothInZone && step < 4 && (
+      {!zone.bothInZone && (
         <div className="warn"><strong>Outside the pilot zone?</strong>{" "}
           {!zone.pickupInZone && "Pickup "}{!zone.pickupInZone && !zone.dropoffInZone && "and "}
           {!zone.dropoffInZone && "dropoff "}looks outside {PILOT_ZONE_NAME}.
           We may not find a rider yet — you can still request, or join the waitlist via support.</div>)}
 
-      {(step <= 1 || step === 3) && (
+      {true && (
         <PinDropPanel
           pickup={{ latitude: d.pickupLat, longitude: d.pickupLng }}
           dropoff={{ latitude: d.dropoffLat, longitude: d.dropoffLng }}
-          activePin={step === 3 ? null : activePin}
+          activePin={step === 1 ? null : activePin}
           onActivePinChange={onActivePinChange}
           onPinChange={onPinChange}
           distanceM={estimate.distanceM}
@@ -224,9 +226,9 @@ export default function BookPage() {
         <label>Pickup area</label>{placeSelect("pickup")}
         <label>Pickup address</label><input value={d.pickupAddress} onChange={(e) => set("pickupAddress", e.target.value)} placeholder="House / shop / office" />{err("pickupAddress")}
         <label>Nearby landmark</label><input value={d.pickupLandmark} onChange={(e) => set("pickupLandmark", e.target.value)} placeholder="e.g. Opposite the filling station" />{err("pickupLandmark")}
-        <div className="row"><button className="btn" onClick={() => goStep(1)}>Continue</button></div></section>}
+        </section>}
 
-      {step === 1 && <section className="card"><h2>Dropoff & recipient</h2>{fatalBox}
+      {step === 0 && <section className="card"><h2>Dropoff & recipient</h2>
         <label>Recipient name</label><input value={d.recipientName} onChange={(e) => set("recipientName", e.target.value)} />{err("recipientName")}
         <label>Recipient phone</label><input value={d.recipientPhone} onChange={(e) => set("recipientPhone", e.target.value)} inputMode="tel" placeholder="055 000 0000" />{err("recipientPhone")}
         <label>Dropoff area</label>{placeSelect("dropoff")}
@@ -234,10 +236,9 @@ export default function BookPage() {
         <label>Nearby landmark</label><input value={d.dropoffLandmark} onChange={(e) => set("dropoffLandmark", e.target.value)} />{err("dropoffLandmark")}
         <label>GhanaPost GPS code (optional)</label>
         <input value={d.ghanaPostGps} onChange={(e) => set("ghanaPostGps", e.target.value.toUpperCase())} placeholder="GA-123-4567" />{err("ghanaPostGps")}
-        <div className="row"><button className="btn ghost" onClick={() => goStep(0)}>Back</button>
-          <button className="btn" onClick={() => goStep(2)}>Continue</button></div></section>}
+        </section>}
 
-      {step === 2 && <section className="card"><h2>Package</h2>{fatalBox}
+      {step === 0 && <section className="card"><h2>Package</h2>
         <label>Category</label>
         <select value={d.category} onChange={(e) => set("category", e.target.value)}>
           <option value="PARCEL">Parcel</option><option value="FOOD">Food</option>
@@ -263,10 +264,9 @@ export default function BookPage() {
           onChange={(e) => set("prohibitedAttested", e.target.checked)} />
           <span>I confirm this parcel contains no prohibited items (no letters/documents for others,
             alcohol, medication, dangerous or illegal goods).</span></label>{err("prohibitedAttested")}
-        <div className="row"><button className="btn ghost" onClick={() => setStep(1)}>Back</button>
-          <button className="btn" onClick={() => setStep(3)}>See price</button></div></section>}
+        <div className="sticky-price"><span>Estimated delivery fee <strong>{ghs(estimate.deliveryFeePesewas)}</strong> · exact quote next</span><button className="btn" onClick={() => goStep(1)}>See price & pay</button></div></section>}
 
-      {step === 3 && <section className="card"><h2>Quote & payment</h2>
+      {step === 1 && <section className="card"><h2>Quote & payment</h2>
         {([["COD_CASH", "Pay at the door — cash", "Recipient pays goods + delivery in cash. GH₵2 cash-handling fee. Goods up to GH₵500."],
            ["COD_MOMO", "Pay at the door — MoMo", "Recipient pays exact amount by MoMo at the door (QR/link). Goods up to GH₵2,000. Sender bears the Bachs 3.5% fee, deducted from sender payout."],
            ["MOMO_PREPAID", "Prepay delivery by MoMo", "Sender prepays the delivery fee by Ghana MoMo on secure Bachs checkout. Rider search starts only after payment confirms."]] as Array<[PaymentMethod, string, string]>)
@@ -302,7 +302,7 @@ export default function BookPage() {
         {quote && <div className="ok">Quote locked until {new Date(quote.expires_at).toLocaleTimeString()} —
           fee {ghs(quote.delivery_fee_pesewas)}, collect {ghs(quote.total_collectable_pesewas)}.</div>}
         {fatalBox}
-        <div className="row"><button className="btn ghost" onClick={() => setStep(2)}>Back</button>
+        <div className="row"><button className="btn ghost" onClick={() => setStep(0)}>Back to details</button>
           {!quote
             ? <button className="btn amber" disabled={busy} onClick={getQuote}>{busy ? "Pricing…" : "Get exact quote"}</button>
             : <button className="btn" disabled={busy} onClick={confirm}>{busy ? "Booking…" : "Confirm booking"}</button>}

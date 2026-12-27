@@ -1,5 +1,9 @@
 import { Suspense, lazy } from "react";
-import { Link, Navigate, Route, Routes } from "react-router-dom";
+import { Link, Navigate, Route, Routes, useNavigate } from "react-router-dom";
+import { useState } from "react";
+import { PRESET_PLACES } from "./lib/geofence";
+import { quickBookingPath } from "./lib/customer";
+import { Icon } from "./components/ui";
 import Layout from "./components/Layout";
 import AuthPage from "./pages/AuthPage";
 // Booking + tracking carry the lazy Leaflet map chunk; keep them out of
@@ -15,66 +19,75 @@ import MerchantPage from "./pages/MerchantPage";
 import AdminRoute from "./components/AdminRoute";
 
 function HomePage() {
+  const nav = useNavigate();
+  const [pickup, setPickup] = useState("Osu"); const [dropoff, setDropoff] = useState("Labadi");
+  const [category, setCategory] = useState("PARCEL");
+  const areas = PRESET_PLACES.map((x) => x.area);
   return (
     <main className="wrap wide home-shell">
       <section className="hero home-hero">
         <div>
-          <span className="home-kicker">YENKOPA DELIVERY · ACCRA PILOT</span>
-          <h1>Send it. Track it. Get it there.</h1>
-          <p>Book a pickup in a few steps, share live delivery progress with the recipient, and confirm handover with a secure delivery PIN. Built around the way people give directions and receive parcels in Ghana.</p>
+          <span className="home-kicker">YENKOPA · LET'S GET MOVING.</span>
+          <h1>Your Delivery. Your Way.</h1>
+          <p>Send packages across your city with reliable riders, transparent pricing and real-time delivery updates.</p>
+          <div className="trust-strip" aria-label="Why YENKOPA">
+            <span>Pay at the door</span><span>PIN at the door</span><span>Cover included</span><span>No surge</span>
+          </div>
           <div className="home-actions">
-            <Link className="btn amber" to="/book">Book a delivery</Link>
-            <Link className="btn ghost" to="/orders">Track an order</Link>
+            <Link className="btn amber" to="/book">Send a Package</Link>
+            <Link className="btn ghost" to="/orders">Track a Delivery</Link>
           </div>
         </div>
-        <div className="home-proof" aria-label="YENKOPA service features">
-          <div className="home-proof-card"><strong>Clear delivery quotes</strong><span>Review the delivery cost before confirming.</span></div>
-          <div className="home-proof-card"><strong>Live delivery updates</strong><span>Follow the rider and share progress with the recipient.</span></div>
-          <div className="home-proof-card"><strong>Verified handover</strong><span>A delivery PIN helps confirm the parcel reached its recipient.</span></div>
-          <div className="home-proof-card"><strong>Made for Ghana</strong><span>Use landmarks, area names and GhanaPost GPS details.</span></div>
-        </div>
+        <form className="quick-book" aria-label="Quick booking"
+          onSubmit={(e) => { e.preventDefault(); nav(quickBookingPath(pickup, dropoff, category)); }}>
+          <h2>Get a delivery quote</h2>
+          <label>Pickup location<select value={pickup} onChange={(e)=>setPickup(e.target.value)}>{areas.map(a=><option key={a}>{a}</option>)}</select></label>
+          <label>Delivery destination<select value={dropoff} onChange={(e)=>setDropoff(e.target.value)}>{areas.map(a=><option key={a}>{a}</option>)}</select></label>
+          <label>Package category<select value={category} onChange={(e)=>setCategory(e.target.value)}>
+            <option value="PARCEL">Parcel</option><option value="CLOTHING">Clothing</option>
+            <option value="ELECTRONICS">Electronics</option><option value="FRAGILE_GOODS">Fragile goods</option>
+            <option value="OTHER">Other</option></select></label>
+          <button className="btn" type="submit">Get Delivery Quote</button>
+          <p className="hint">Exact price is shown before you confirm. Add address, landmark, GhanaPost GPS and map pin on the next screen.</p>
+        </form>
       </section>
 
-      <section className="home-section">
-        <div className="home-section-heading">
-          <h2>Everything needed for a dependable delivery</h2>
-          <p>A straightforward journey for the sender, useful tools for the rider, and visibility for the operations team.</p>
-        </div>
+      <section className="home-section"><div className="home-section-heading"><h2>How YENKOPA Works</h2></div>
         <div className="grid three">
-          <article className="card home-feature">
-            <div className="home-feature-icon" aria-hidden="true">⌖</div>
-            <h3>Accurate pickup points</h3>
-            <p>Choose a location on the map and add the address, area and landmark that help the rider find you.</p>
-          </article>
-          <article className="card home-feature">
-            <div className="home-feature-icon" aria-hidden="true">₵</div>
-            <h3>Know the cost first</h3>
-            <p>Get a quote and review the payment arrangement before you confirm the delivery.</p>
-          </article>
-          <article className="card home-feature">
-            <div className="home-feature-icon" aria-hidden="true">◎</div>
-            <h3>Follow the delivery</h3>
-            <p>Use the tracking link to see delivery progress and the latest available rider location.</p>
-          </article>
-        </div>
-      </section>
+          {[["1","Book in two screens","Pickup, recipient and package, then review the exact quote and payment."],
+            ["2","Rider collects","We match an available rider and share live progress with the recipient."],
+            ["3","PIN confirms handover","The recipient gives the 4-digit PIN only when the parcel is in hand."]]
+            .map(([n,t,d])=><article className="card home-step" key={n}><span className="home-step-number">{n}</span><div><h3>{t}</h3><p className="hint">{d}</p></div></article>)}
+        </div></section>
 
-      <section className="home-section">
-        <div className="home-section-heading">
-          <h2>How it works</h2>
-          <p>Three clear steps from booking to handover.</p>
-        </div>
+      <section className="home-section"><div className="home-section-heading"><h2>Why Choose YENKOPA</h2>
+        <p>Built for Ghana: landmarks, GhanaPost GPS, pay-at-the-door cash or MoMo, and included declared-value cover.</p></div>
         <div className="grid three">
-          <article className="card home-step"><span className="home-step-number">1</span><div><h3>Enter the details</h3><p className="hint">Tell us where to collect the parcel, where it is going and who will receive it.</p></div></article>
-          <article className="card home-step"><span className="home-step-number">2</span><div><h3>Review and confirm</h3><p className="hint">Check the quote and select an available payment method before placing the request.</p></div></article>
-          <article className="card home-step"><span className="home-step-number">3</span><div><h3>Track the handover</h3><p className="hint">Follow the delivery and share the PIN with the rider only when the parcel is received.</p></div></article>
-        </div>
+          {[["pin","Accurate pickup points","Map pin plus address and landmark, so the rider finds you."],
+            ["shield","Verified handover","Delivery PIN on every payment method, including cash."],
+            ["box","Transparent pricing","Full breakdown before confirming. No surge pricing."]]
+            .map(([i,t,d])=><article className="card home-feature" key={t}><div className="home-feature-icon"><Icon name={i}/></div><h3>{t}</h3><p>{d}</p></article>)}
+        </div></section>
+
+      <section className="home-section"><div className="home-section-heading"><h2>Delivery Services</h2>
+        <p>Same-city parcel delivery in our Accra pilot areas, with cash on delivery, MoMo on delivery, or prepaid MoMo.</p></div>
+        <div className="home-cta"><div><h2>Track Your Package</h2><p>Recipients get a tracking link by SMS. Senders track live from My orders.</p></div>
+          <Link className="btn" to="/orders">Track a Delivery</Link></div></section>
+
+      <section className="home-section"><div className="home-section-heading"><h2>Business Delivery Solutions</h2>
+        <p>Sellers can send single deliveries today with COD collection. Bulk tools are coming soon — we will not advertise them until they work.</p></div>
+        <Link className="btn ghost" to="/merchant">Business workspace</Link></section>
+
+      <section className="home-section"><div className="home-section-heading"><h2>Frequently Asked Questions</h2></div>
+        {[["Can the recipient pay at the door?","Yes — cash or MoMo on delivery, within the limits shown at booking."],
+          ["How is delivery confirmed?","With the recipient's 4-digit delivery PIN."],
+          ["What if my parcel is valuable?","Declared-value cover is included, with optional protection shown at booking."]]
+          .map(([q,a])=><details className="card faq" key={q}><summary>{q}</summary><p>{a}</p></details>)}
       </section>
 
-      <section className="home-cta">
-        <div><h2>Ready to send a parcel?</h2><p>Start with the pickup and destination. You can review the quote before confirming.</p></div>
-        <Link className="btn" to="/book">Start a delivery</Link>
-      </section>
+      <section className="home-cta"><div><h2>Customer Support</h2><p>Need help with a delivery? Open your order for tracking and code reissue, or sign in to continue.</p></div>
+        <Link className="btn" to="/auth">Sign in</Link></section>
+      <footer className="home-footer"><strong>YENKOPA</strong> · Let's Get Moving. · Accra pilot · Pay at the door. PIN at the door. Covered.</footer>
     </main>
   );
 }
