@@ -18,10 +18,11 @@ export function bottomNav(ws: Workspace): NavItem[] {
       { to: "/rider?tab=earnings", label: "Earnings", icon: "list" },
       { to: "/rider?tab=profile", label: "Profile", icon: "user" }];
     case "admin": return [
-      { to: "/admin", label: "Operations", icon: "grid" },
-      { to: "/orders", label: "Orders", icon: "list" },
-      { to: "/rider", label: "Rider", icon: "bike" },
-      { to: "/", label: "Home", icon: "home" }];
+      { to: "/admin", label: "Overview", icon: "grid" },
+      { to: "/admin?tab=live", label: "Live", icon: "pin" },
+      { to: "/admin?tab=deliveries", label: "Deliveries", icon: "box" },
+      { to: "/admin?tab=riders", label: "Riders", icon: "bike" },
+      { to: "/admin?tab=finance", label: "Finance", icon: "list" }];
     case "merchant": return [
       { to: "/merchant", label: "Overview", icon: "grid" },
       { to: "/book", label: "Send", icon: "box" },
