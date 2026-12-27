@@ -23,6 +23,7 @@ import { PRESET_PLACES } from "../lib/geofence";
 import { useLocation, useNavigate } from "react-router-dom";
 import { RIDER_TABS, riderNextAction, riderTabFromSearch, type RiderTab } from "../lib/riderWorkspace";
 import { EmptyState, KpiCard, Skeleton, StatusBadge } from "../components/ui";
+import { inferUploadMimeType } from "../lib/upload";
 
 const MapView = lazy(() => import("../components/map/MapView"));
 
@@ -59,7 +60,15 @@ export default function RiderPage() {
   const [job, setJob] = useState<JobResponse | null>(null);
   const [earnings, setEarnings] = useState<RiderEarningsResponse | null>(null);
   const [history, setHistory] = useState<EarningsHistoryEntry[] | null>(null);
-  const [msg, setMsg] = useState("");
+  const [msg, setMsgState] = useState("");
+  const [msgIsError, setMsgIsError] = useState(false);
+  const msgRef = useRef<HTMLParagraphElement | null>(null);
+  const setMsg = (m: string) => { setMsgState(m); setMsgIsError(false); };
+  // Feedback must be visible on every tab (Profile included): scroll
+  // the global banner into view whenever a new message lands.
+  useEffect(() => {
+    if (msg) msgRef.current?.scrollIntoView({ block: "nearest" });
+  }, [msg]);
   const [busy, setBusy] = useState(false);
   const [lastFixAt, setLastFixAt] = useState<number | null>(null);
   const [fix, setFix] = useState<RiderFix | null>(null);
@@ -225,8 +234,9 @@ export default function RiderPage() {
   }, [job?.status, job?.task_id, loadJob]);
 
   async function run(fn: () => Promise<void>) {
-    setBusy(true);
-    try { await fn(); } catch (e) { setMsg(errMsg(e)); }
+    setBusy(true); setMsg("");
+    try { await fn(); }
+    catch (e) { setMsgState(errMsg(e)); setMsgIsError(true); }
     finally { setBusy(false); }
   }
 
@@ -251,8 +261,9 @@ export default function RiderPage() {
       } else setMsg("Offer declined — passed to the next rider.");
     } catch (e) {
       setOffer(null);
-      setMsg(e instanceof ApiError && e.code === "OFFER_EXPIRED"
+      setMsgState(e instanceof ApiError && e.code === "OFFER_EXPIRED"
         ? "Offer expired — passed to the next rider." : errMsg(e));
+      setMsgIsError(true);
     }
   });
 
@@ -270,7 +281,7 @@ export default function RiderPage() {
       }
       setMsg(doneMsg);
     } catch (e) {
-      setMsg(errMsg(e));
+      setMsgState(errMsg(e)); setMsgIsError(true);
       throw e; // code forms parse attempts/lockout from the error
     } finally { setBusy(false); }
   };
@@ -297,6 +308,8 @@ export default function RiderPage() {
           onClick={() => setTab(t.id)}>{t.label}
           {t.id === "offers" && offer ? " ●" : ""}</button>)}
       </nav>
+      {msg && <p ref={msgRef} className={msgIsError ? "err" : "hint"}
+        role={msgIsError ? "alert" : "status"}>{msg}</p>}
       <section className="card rider-next" aria-live="polite">
         <span className="hint">Your next action</span>
         <strong>{riderNextAction({ online, hasOffer: Boolean(offer),
@@ -347,7 +360,6 @@ export default function RiderPage() {
           <strong>Location stale{fixAge != null ? ` (${fixAge}s)` : ""}.</strong>{" "}
           Offers need a fix ≤60s old. Check GPS/permission, keep screen on.</div>}
         {fixError && <p className="err" role="alert">{fixError}</p>}
-        {msg && <p className="hint" role="status">{msg}</p>}
         {(online || job) && (
           <RiderLocationPanel fix={fix} fixAge={fixAge} stale={stale}
             manualPin={manualPin}
@@ -880,6 +892,9 @@ function Onboarding(props: {
     make: "", model: "", colour: "", registration_number: "" });
   const [docType, setDocType] = useState<RiderDocumentType>("GOVERNMENT_ID");
   const [docFile, setDocFile] = useState<File | null>(null);
+  const [docMsg, setDocMsg] = useState("");
+  const [docError, setDocError] = useState("");
+  const [uploading, setUploading] = useState(false);
   const set = (k: string, v: string) => setForm((f) => ({ ...f, [k]: v }));
   return (
     <section className="card">
@@ -957,18 +972,26 @@ function Onboarding(props: {
       ) : <p className="hint">No documents. Ghana Card + licence for approval.</p>}
       <form onSubmit={(e) => {
         e.preventDefault();
+        setDocMsg(""); setDocError(""); setUploading(true);
         props.run(async () => {
-          if (!docFile) throw new Error("Choose a photo or PDF of the document first.");
-          const key = await api.uploadRiderDocument(docFile);
-          await api.submitDocument({
-            document_type: docType, storage_key: key,
-            original_filename: docFile.name,
-            mime_type: docFile.type || "application/octet-stream",
-            expires_on: null });
+          try {
+            if (!docFile) throw new Error("Choose a photo or PDF of the document first.");
+            const key = await api.uploadRiderDocument(docFile);
+            await api.submitDocument({
+              document_type: docType, storage_key: key,
+              original_filename: docFile.name,
+              mime_type: inferUploadMimeType(docFile),
+              expires_on: null });
+          } catch (err) {
+            // Inline, next to the button the rider just tapped — the
+            // global banner alone was invisible from this form.
+            setDocError(errMsg(err));
+            return; // inline only: global banner would scroll away from here
+          }
           setDocFile(null);
-          props.setMsg("Document uploaded and submitted for review.");
+          setDocMsg("Document uploaded and submitted for review — see it in the list above (PENDING).");
           await props.refresh();
-        });
+        }).finally(() => setUploading(false));
       }}>
         <div className="grid two">
           <label>Type<select value={docType}
@@ -981,12 +1004,16 @@ function Onboarding(props: {
           </select></label>
           <label>Photo / PDF<input type="file" required
             accept="image/jpeg,image/png,image/webp,application/pdf"
-            onChange={(e) => setDocFile(e.target.files?.[0] ?? null)} /></label>
+            onChange={(e) => { setDocFile(e.target.files?.[0] ?? null);
+              setDocMsg(""); setDocError(""); }} /></label>
         </div>
         <p className="hint">{isMock
           ? "SAMPLE upload in mock mode — no file leaves this device."
           : "Uploads privately for ops review (JPEG, PNG, WebP or PDF)."}</p>
-        <button className="btn ghost" disabled={props.busy}>Submit document</button>
+        {docError && <p className="err" role="alert">{docError}</p>}
+        {docMsg && <p className="hint" role="status">{docMsg}</p>}
+        <button className="btn ghost" disabled={props.busy || uploading}>
+          {uploading ? "Uploading…" : "Submit document"}</button>
       </form>
     </section>
   );

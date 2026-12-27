@@ -4,6 +4,7 @@ import type {
 } from "./types";
 import { quoteBreakdown } from "../lib/pricing";
 import { AUTH_CHANGED_EVENT } from "../lib/auth";
+import { inferUploadMimeType } from "../lib/upload";
 
 const TOKEN_KEY = "yenkopa.access_token";
 export const getAccessToken = () => localStorage.getItem(TOKEN_KEY);
@@ -66,11 +67,19 @@ export function createLiveApi(baseUrl: string): YenkoPaApi {
       method: string; headers: Record<string, string> }>(
       "/uploads/presign",
       { purpose, filename: file.name,
-        mime_type: file.type || "application/octet-stream" });
-    const put = await fetch(presigned.upload_url, {
-      method: presigned.method, headers: presigned.headers, body: file });
+        mime_type: inferUploadMimeType(file) });
+    let put: Response;
+    try {
+      put = await fetch(presigned.upload_url, {
+        method: presigned.method, headers: presigned.headers, body: file });
+    } catch {
+      // CORS/network rejection: fetch throws with no status. Name it
+      // plainly instead of surfacing a bare "Failed to fetch".
+      throw new ApiError(0,
+        `${label} upload blocked or failed — check your connection and try again.`);
+    }
     if (!put.ok) throw new ApiError(put.status,
-      `${label} upload failed — try again on a better connection.`);
+      `${label} upload failed (HTTP ${put.status}) — try again on a better connection.`);
     return presigned.storage_key;
   }
 

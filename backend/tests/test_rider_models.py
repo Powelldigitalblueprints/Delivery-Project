@@ -61,10 +61,22 @@ def test_document_rejects_non_private_storage_keys(storage_key: str) -> None:
 
 
 def test_document_rejects_unsupported_mime_type() -> None:
-    with pytest.raises(ValueError, match="Only PDF, JPEG and PNG"):
+    with pytest.raises(ValueError, match="Only PDF, JPEG, PNG and WebP"):
         RiderDocumentCreate(
             document_type="government_id",
             storage_key="riders/abc/id/front",
             original_filename="payload.exe",
             mime_type="application/octet-stream",
         )
+
+
+def test_document_accepts_webp_like_presign_and_frontend() -> None:
+    # Presign allowlist + frontend accept already allowed WebP; the
+    # submit schema rejecting it orphaned the uploaded object.
+    payload = RiderDocumentCreate(
+        document_type="government_id",
+        storage_key="rider-document/abc.webp",
+        original_filename="ghana-card.webp",
+        mime_type="image/webp",
+    )
+    assert payload.mime_type == "image/webp"
