@@ -307,6 +307,12 @@ def _build_s3_client(settings, *, endpoint_url: str, region: str):
             ),
             config=Config(
                 signature_version="s3v4",
+                # boto3 >=1.36 defaults to adding CRC32 checksum
+                # params/headers to presigned PUTs; R2 rejects those
+                # browser uploads. Only send/validate checksums when
+                # an operation explicitly requires one.
+                request_checksum_calculation="when_required",
+                response_checksum_validation="when_required",
                 s3={
                     "addressing_style": (
                         "path"
