@@ -102,8 +102,8 @@ class RiderDocumentCreate(BaseModel):
     @classmethod
     def allowed_mime_type(cls, value: str) -> str:
         value = value.strip().lower()
-        if value not in {"application/pdf", "image/jpeg", "image/png"}:
-            raise ValueError("Only PDF, JPEG and PNG documents are accepted")
+        if value not in {"application/pdf", "image/jpeg", "image/png", "image/webp"}:
+            raise ValueError("Only PDF, JPEG, PNG and WebP documents are accepted")
         return value
 
     @field_validator("original_filename")
