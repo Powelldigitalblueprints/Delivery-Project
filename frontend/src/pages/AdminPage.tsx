@@ -25,12 +25,14 @@ import {
   reasonValid, reassignNeedsCustodyNote, validateClaimApprove,
 } from "../lib/admin";
 import { ghs, pesewasFromGhs } from "../lib/pricing";
+import { ADMIN_TABS, adminTabFromSearch, distinct, filterBoard,
+  filterRiders, filterTasks, overviewKpis, paginate,
+  type AdminTab } from "../lib/adminWorkspace";
+import { EmptyState, KpiCard, Skeleton, StatusBadge } from "../components/ui";
 
 const AdminMap = lazy(() => import("../components/map/AdminMap"));
-type Tab = "board" | "tasks" | "riders" | "money" | "claims" | "config" | "audit";
-const TABS: Array<[Tab, string]> = [["board", "Live board"], ["tasks", "Tasks"],
-  ["riders", "Riders"], ["money", "Money / COD"], ["claims", "Claims"],
-  ["config", "Pricing config"], ["audit", "Audit"]];
+type Tab = AdminTab;
+const TABS = ADMIN_TABS;
 const agoLabel = (iso: string | null) => {
   if (!iso) return "—";
   const m = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 60e3));
@@ -42,7 +44,20 @@ const pillCls = (s: string) =>
   : "pill amber";
 
 export default function AdminPage() {
-  const [tab, setTab] = useState<Tab>("board");
+  const [tab, setTabState] = useState<Tab>(() =>
+    adminTabFromSearch(window.location.search));
+  const setTab = (t: Tab) => { setTabState(t);
+    window.history.replaceState(null, "", `/admin?tab=${t}`); };
+  const [taskQuery, setTaskQuery] = useState("");
+  const [taskStatus, setTaskStatus] = useState("ALL");
+  const [taskPayment, setTaskPayment] = useState("ALL");
+  const [taskPage, setTaskPage] = useState(1);
+  const [mapStatus, setMapStatus] = useState("ALL");
+  const [mapRider, setMapRider] = useState("ALL");
+  const [mapOnline, setMapOnline] = useState(false);
+  const [riderQuery, setRiderQuery] = useState("");
+  const [riderStatus, setRiderStatus] = useState("ALL");
+  const [claimStatus, setClaimStatus] = useState("ALL");
   const [board, setBoard] = useState<AdminBoard | null>(null);
   const [monitor, setMonitor] = useState<DispatchMonitor | null>(null);
   const [boardGap, setBoardGap] = useState<string | null>(null);
@@ -129,10 +144,19 @@ export default function AdminPage() {
   const task = board?.tasks.find((t) => t.taskId === selectedTask)
     ?? board?.tasks[0] ?? null;
   const access = adminAccessState(API_MODE, errorStatus);
+  const kpis = overviewKpis(board, claims, intents, collections, nowMs);
+  const filteredTasks = filterTasks(board?.tasks ?? [],
+    { query: taskQuery, status: taskStatus, payment: taskPayment });
+  const taskPages = paginate(filteredTasks, taskPage, 10);
+  const mapBoard = board ? filterBoard(board,
+    { status: mapStatus, riderId: mapRider, onlineOnly: mapOnline }) : null;
+  const visibleRiders = filterRiders(riders, riderQuery, riderStatus);
+  const visibleClaims = claims.filter((c) =>
+    claimStatus === "ALL" || c.status === claimStatus);
 
   return (
     <main className="wrap wide">
-      <h1>Admin — pilot cockpit</h1>
+      <h1>Admin — operations centre</h1>
       <div className={access === "denied" ? "warn" : "ok"} role="status">
         {access === "sample" && <><strong>SAMPLE admin data.</strong> Actions
           simulate slice-8 rules locally; nothing is sent.</>}
@@ -154,7 +178,8 @@ export default function AdminPage() {
             onClick={() => setTab(id)}>{label}
             {id === "claims" && claims.some((c) => c.status === "SUBMITTED")
               ? ` (${claims.filter((c) => c.status === "SUBMITTED").length})` : ""}
-            {id === "board" && alerts.length ? ` (${alerts.length} alerts)` : ""}
+            {id === "live" && alerts.length ? ` (${alerts.length} alerts)` : ""}
+            {id === "overview" && kpis.openClaims ? ` (${kpis.openClaims} claims)` : ""}
           </button>))}
       </div>
       <label>Reason for audited actions
@@ -162,7 +187,43 @@ export default function AdminPage() {
           placeholder="Required for suspend / force / reassign / unlock / disposition" />
       </label>
 
-      {tab === "board" && (
+      {tab === "overview" && (<>
+        {!board && !boardGap && <Skeleton lines={4} />}
+        {boardGap && <div className="warn"><strong>Board gap:</strong> {boardGap}</div>}
+        <div className="grid three admin-kpis">
+          <KpiCard label="Active deliveries" value={kpis.activeDeliveries}
+            hint={`${kpis.searching} searching · ${kpis.unassigned} unassigned`} />
+          <KpiCard label="Riders available / busy" value={`${kpis.availableRiders} / ${kpis.busyRiders}`}
+            hint={`${kpis.onlineRiders} online · ${kpis.liveOffers} live offers`} />
+          <KpiCard label="COD outstanding" value={ghs(kpis.codOutstandingPesewas)}
+            hint={`${kpis.codOverdue} overdue remit(s)`} />
+          <KpiCard label="Open claims" value={kpis.openClaims} hint="Submitted, in review or approved" />
+          <KpiCard label="Payment issues" value={kpis.paymentIssues} hint="Failed, expired or underpaid intents" />
+          <KpiCard label="Alerts" value={alerts.length} hint="Stale riders, stuck tasks, cash caps" />
+        </div>
+        {alerts.slice(0, 5).map((a) => (
+          <div key={a.id} className={a.severity === "critical" ? "warn" : "card"} role="alert">
+            <strong>{a.title}.</strong> {a.detail}</div>))}
+        {alerts.length === 0 && board && <EmptyState title="No operational alerts">
+          Dispatch, riders and COD are within thresholds right now.</EmptyState>}
+        <section className="card"><h2>Quick actions</h2><div className="row">
+          <button className="btn" onClick={() => setTab("live")}>Live operations</button>
+          <button className="btn ghost" onClick={() => setTab("deliveries")}>Deliveries</button>
+          <button className="btn ghost" onClick={() => setTab("finance")}>Finance / COD</button>
+          <button className="btn ghost" onClick={() => setTab("claims")}>Claims</button>
+        </div><p className="hint">Customers, merchants and reports have no admin
+          list endpoint yet — not shown rather than faked (backend B1/B7).
+          Merchant review remains permission-gated server-side.</p></section>
+        <OpsQueues locked={locked} withoutPin={withoutPin} busy={busy}
+          onUnlock={(item, codeType) => needReason() && act(async () => {
+            const r = await api.unlockCode(item.order_id, codeType, reason);
+            return `Unlocked ${codeType} for ${r.reference}.`; })}
+          onDisposition={(item, disposition) => needReason() && act(async () => {
+            await api.dispositionWithoutPin(item.task_id, disposition, reason);
+            return `Without-PIN ${item.reference} → ${disposition}.`; })} />
+      </>)}
+
+      {tab === "live" && (
         <>
           {boardGap && <div className="warn"><strong>Live board gap:</strong>
             {" "}{boardGap}</div>}
@@ -179,10 +240,26 @@ export default function AdminPage() {
               role="alert"><strong>{a.severity.toUpperCase()} — {a.title}.</strong>
               {" "}{a.detail}</div>))}
           {board && <>
+            <div className="admin-filters" aria-label="Live map filters">
+              <label>Delivery status<select value={mapStatus}
+                onChange={(e) => setMapStatus(e.target.value)}>
+                <option value="ALL">All statuses</option>
+                {distinct(board.tasks.map((t) => t.status)).map((v) =>
+                  <option key={v} value={v}>{v}</option>)}</select></label>
+              <label>Rider<select value={mapRider}
+                onChange={(e) => setMapRider(e.target.value)}>
+                <option value="ALL">All riders</option>
+                {board.riders.map((r) => <option key={r.riderId}
+                  value={r.riderId}>{r.name}</option>)}</select></label>
+              <label>Online riders only<input type="checkbox" checked={mapOnline}
+                onChange={(e) => setMapOnline(e.target.checked)} /></label>
+            </div>
+            <p className="hint">Showing {mapBoard?.tasks.length ?? 0} deliveries,{" "}
+              {mapBoard?.riders.length ?? 0} riders. Locations are backend-reported only.</p>
             <Suspense fallback={<div className="map-fallback">Loading map…</div>}>
-              <AdminMap riders={board.riders} tasks={board.tasks}
+              <AdminMap riders={mapBoard?.riders ?? []} tasks={mapBoard?.tasks ?? []}
                 selectedTaskId={task?.taskId ?? null}
-                onSelectTask={(id) => { setSelectedTask(id); setTab("tasks"); }} />
+                onSelectTask={(id) => { setSelectedTask(id); setTab("deliveries"); }} />
             </Suspense>
             <section className="card"><h2>Dispatch monitor</h2>
               <table><thead><tr><th>Task</th><th>Rider</th><th>Ring</th>
@@ -237,16 +314,53 @@ export default function AdminPage() {
         </>
       )}
 
-      {tab === "tasks" && (
+      {tab === "deliveries" && (
         <>
           {boardGap && <div className="warn"><strong>Task list gap:</strong>
             {" "}{boardGap} Force/reassign below still work by task ID from
             ops queues in live mode.</div>}
-          {board && board.tasks.length === 0 && (
-            <section className="card"><p className="hint">
-              No active tasks. Expired, cancelled and delivered orders leave
-              this list — check My orders for their final status.</p></section>)}
-          {board?.tasks.map((t) => (
+          <div className="admin-filters" aria-label="Delivery filters">
+            <label>Search<input value={taskQuery} placeholder="Reference, area, rider"
+              onChange={(e) => { setTaskQuery(e.target.value); setTaskPage(1); }} /></label>
+            <label>Status<select value={taskStatus}
+              onChange={(e) => { setTaskStatus(e.target.value); setTaskPage(1); }}>
+              <option value="ALL">All statuses</option>
+              {distinct((board?.tasks ?? []).map((t) => t.status)).map((v) =>
+                <option key={v} value={v}>{v}</option>)}</select></label>
+            <label>Payment<select value={taskPayment}
+              onChange={(e) => { setTaskPayment(e.target.value); setTaskPage(1); }}>
+              <option value="ALL">All payments</option>
+              {distinct((board?.tasks ?? []).map((t) => t.paymentMethod)).map((v) =>
+                <option key={v} value={v}>{v}</option>)}</select></label>
+          </div>
+          {board && filteredTasks.length === 0 && (
+            <EmptyState title="No deliveries match">
+              Active deliveries only — expired, cancelled and delivered orders
+              leave this list. Clear search/filters or check My orders.</EmptyState>)}
+          {board && filteredTasks.length > 0 && <section className="card">
+            <div className="admin-table-wrap"><table>
+              <thead><tr><th>Reference</th><th>Route</th><th>Rider</th>
+                <th>Fee / COD</th><th>Payment</th><th>Status</th><th>Updated</th><th /></tr></thead>
+              <tbody>{taskPages.rows.map((t) => <tr key={t.taskId}>
+                <td><strong>{t.reference}</strong></td>
+                <td>{t.pickupArea} → {t.dropoffArea}</td>
+                <td>{t.riderName ?? "Unassigned"}</td>
+                <td>{ghs(t.deliveryFeePesewas)}{t.codAmountPesewas > 0
+                  ? ` / ${ghs(t.codAmountPesewas)}` : ""}</td>
+                <td>{t.paymentMethod}</td>
+                <td><StatusBadge status={t.status} /></td>
+                <td>{agoLabel(t.updatedAt)}</td>
+                <td><button className="btn ghost"
+                  onClick={() => setSelectedTask(t.taskId)}>Detail</button></td>
+              </tr>)}</tbody></table></div>
+            <div className="row"><span className="hint">Page {taskPages.page} of{" "}
+              {taskPages.pages} · {filteredTasks.length} deliveries</span>
+              <button className="btn ghost" disabled={taskPages.page <= 1}
+                onClick={() => setTaskPage(taskPages.page - 1)}>Previous</button>
+              <button className="btn ghost" disabled={taskPages.page >= taskPages.pages}
+                onClick={() => setTaskPage(taskPages.page + 1)}>Next</button></div>
+          </section>}
+          {taskPages.rows.map((t) => (
             <section className="card" key={t.taskId}>
               <div className="row"><h3>{t.reference}</h3>
                 <span className={pillCls(t.status)}>{t.status}</span>
@@ -315,7 +429,17 @@ export default function AdminPage() {
             <code> /admin/riders </code>(riders.review). Document review has
             no backend endpoint yet — statuses shown are SAMPLE board data;
             approval does not check documents server-side today.</p>
-          {riders.map((r) => {
+          <div className="admin-filters" aria-label="Rider filters">
+            <label>Search riders<input value={riderQuery} placeholder="Name"
+              onChange={(e) => setRiderQuery(e.target.value)} /></label>
+            <label>Status<select value={riderStatus}
+              onChange={(e) => setRiderStatus(e.target.value)}>
+              <option value="ALL">All statuses</option>
+              {distinct(riders.map((r) => r.status)).map((v) =>
+                <option key={v} value={v}>{v}</option>)}</select></label>
+          </div>
+          {visibleRiders.length === 0 && <EmptyState title="No riders match" />}
+          {visibleRiders.map((r) => {
             const br = board?.riders.find((x) => x.riderId === r.id);
             return <section className="card" key={r.id}>
               <div className="row"><h3>{r.first_name} {r.last_name}</h3>
@@ -345,7 +469,7 @@ export default function AdminPage() {
         </>
       )}
 
-      {tab === "money" && (
+      {tab === "finance" && (
         <>
           {recon && <div className="grid three">
             <section className="card"><h3>Ledger {recon.ledger_balanced ? "balanced ✓" : "UNBALANCED ✗"}</h3>
@@ -417,7 +541,16 @@ export default function AdminPage() {
         </>
       )}
 
-      {tab === "claims" && claims.map((c) => {
+      {tab === "claims" && <>
+        <div className="admin-filters" aria-label="Claim filters">
+          <label>Claim status<select value={claimStatus}
+            onChange={(e) => setClaimStatus(e.target.value)}>
+            <option value="ALL">All claims</option>
+            {distinct(claims.map((c) => c.status)).map((v) =>
+              <option key={v} value={v}>{v}</option>)}</select></label>
+        </div>
+        {visibleClaims.length === 0 && <EmptyState title="No claims match" />}
+        {visibleClaims.map((c) => {
         const e = claimEntitlement(c);
         return <section className="card" key={c.id}>
           <div className="row"><h3>{c.claim_type} claim</h3>
@@ -463,9 +596,10 @@ export default function AdminPage() {
               })}>Record payout (ref = reason field)</button>}
           </div>
         </section>;
-      })}
+        })}
+      </>}
 
-      {tab === "config" && <section className="card">
+      {tab === "settings" && <section className="card">
         <h2>Pricing / config (read-only)</h2>
         <p className="hint">Live settled config from the backend
           (GET /admin/ops/pricing-config). Values are env-backed;
