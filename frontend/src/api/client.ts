@@ -30,7 +30,8 @@ export const newIdempotencyKey = (): string =>
 export function createLiveApi(baseUrl: string): YenkoPaApi {
   const base = baseUrl.replace(/\/$/, "");
   async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
-    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    const headers: Record<string, string> =
+      init.body instanceof FormData ? {} : { "Content-Type": "application/json" };
     const token = getAccessToken();
     if (token) headers.Authorization = `Bearer ${token}`;
     Object.assign(headers, init.headers ?? {});
@@ -58,29 +59,18 @@ export function createLiveApi(baseUrl: string): YenkoPaApi {
   }
   const post = <T>(path: string, body: unknown, headers?: Record<string, string>) =>
     call<T>(path, { method: "POST", body: JSON.stringify(body), headers });
-  // Presign (authenticated, purpose+mime allowlisted server-side) then
-  // PUT the file straight to private storage; returns the storage_key.
-  // Backend fails closed 501 STORAGE_NOT_CONFIGURED if unconfigured.
-  async function presignAndPut(file: File, purpose: string,
-      label: string): Promise<string> {
-    const presigned = await post<{ storage_key: string; upload_url: string;
-      method: string; headers: Record<string, string> }>(
-      "/uploads/presign",
-      { purpose, filename: file.name,
-        mime_type: inferUploadMimeType(file) });
-    let put: Response;
-    try {
-      put = await fetch(presigned.upload_url, {
-        method: presigned.method, headers: presigned.headers, body: file });
-    } catch {
-      // CORS/network rejection: fetch throws with no status. Name it
-      // plainly instead of surfacing a bare "Failed to fetch".
-      throw new ApiError(0,
-        `${label} upload blocked or failed — check your connection and try again.`);
-    }
-    if (!put.ok) throw new ApiError(put.status,
-      `${label} upload failed (HTTP ${put.status}) — try again on a better connection.`);
-    return presigned.storage_key;
+  // Server-side upload proxy: browser -> API -> private storage.
+  // No presigned PUT, so no storage CORS/signature failure mode.
+  async function uploadViaProxy(file: File, purpose: string): Promise<string> {
+    const mime = inferUploadMimeType(file);
+    const named = file.type === mime ? file
+      : new File([file], file.name, { type: mime });
+    const form = new FormData();
+    form.append("purpose", purpose);
+    form.append("file", named);
+    const res = await call<{ storage_key: string }>("/uploads",
+      { method: "POST", body: form });
+    return res.storage_key;
   }
 
   return {
@@ -171,10 +161,10 @@ export function createLiveApi(baseUrl: string): YenkoPaApi {
         "EARNINGS_HISTORY_NOT_AVAILABLE");
     },
     async uploadProofPhoto(file) {
-      return presignAndPut(file, "PROOF_PHOTO", "Photo");
+      return uploadViaProxy(file, "PROOF_PHOTO");
     },
     async uploadRiderDocument(file) {
-      return presignAndPut(file, "RIDER_DOCUMENT", "Document");
+      return uploadViaProxy(file, "RIDER_DOCUMENT");
     },
 
     /* F4 admin — board/tasks/dispatch/pricing/audit reads are live

@@ -9,7 +9,7 @@ and the private storage_key to record on the document/proof payload.
 from datetime import datetime
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -65,3 +65,47 @@ def presign_upload(
         headers=presigned.headers,
         expires_at=presigned.expires_at,
     )
+
+
+class UploadResponse(BaseModel):
+    storage_key: str
+    mime_type: str
+    size_bytes: int
+
+
+@router.post("", response_model=UploadResponse, status_code=201)
+async def upload_file(
+    purpose: Literal[
+        "PROOF_PHOTO", "RIDER_DOCUMENT", "CLAIM_EVIDENCE", "PACKAGE_PHOTO"
+    ] = Form(...),
+    file: UploadFile = File(...),
+    current_user: User = Depends(get_current_user),
+) -> UploadResponse:
+    """Server-side upload proxy: browser -> API -> private storage.
+
+    Avoids presigned-PUT CORS/signature failures in browsers. The
+    storage key is returned only after PutObject succeeds.
+    """
+    from app.modules.storage import MAX_UPLOAD_BYTES
+
+    body = bytearray()
+    while chunk := await file.read(1024 * 1024):
+        body.extend(chunk)
+        if len(body) > MAX_UPLOAD_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail={"code": "UPLOAD_TOO_LARGE",
+                        "detail": "File is larger than 10 MB."})
+    provider = get_storage_provider(get_settings())
+    try:
+        stored = provider.upload_object(
+            purpose=purpose, filename=file.filename or "upload",
+            mime_type=file.content_type or "", owner_user_id=current_user.id,
+            body=bytes(body))
+    except StorageError as error:
+        raise HTTPException(
+            status_code=error.status_code,
+            detail={"code": error.code, "detail": str(error)}) from error
+    return UploadResponse(storage_key=stored.storage_key,
+                          mime_type=stored.mime_type,
+                          size_bytes=stored.size_bytes)
