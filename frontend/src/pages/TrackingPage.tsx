@@ -7,6 +7,9 @@ import {
   etaRange, formatAge, isArriving, isStaleAge, positionAgeSeconds,
 } from "../lib/geo";
 import { openTrackingSocket, trackingSocketUrl } from "../lib/trackingSocket";
+import { TRACKING_STAGES, trackingStageIndex } from "../lib/customer";
+import { Skeleton, Timeline } from "../components/ui";
+import { Link } from "react-router-dom";
 
 const MapView = lazy(() => import("../components/map/MapView"));
 
@@ -92,7 +95,7 @@ function TrackingScreen({ load, shareToken, audience }: {
         or contact YENKOPA support. No delivery details are shown here.</p>
     </section></main>
   );
-  if (!data) return <main className="wrap"><p className="hint">Loading your delivery…</p></main>;
+  if (!data) return <main className="wrap"><h1>Tracking your delivery</h1><Skeleton lines={5}/></main>;
 
   const age = positionAgeSeconds(data.position, nowMs, fetchedAtRef.current);
   const stale = !!data.position && (data.position.is_stale || isStaleAge(age));
@@ -165,16 +168,30 @@ function TrackingScreen({ load, shareToken, audience }: {
         </div>
       </section>
 
-      {data.rider && <section className="card"><h3>Your rider</h3>
+      {data.rider && <section className="card rider-card"><div className="rider-avatar" aria-hidden="true">{data.rider.first_name.slice(0,1).toUpperCase()}</div>
+        <div><h3>Your rider</h3>
         <p><strong>{data.rider.first_name}</strong>
           {data.rider.vehicle_colour && <> · {data.rider.vehicle_colour}</>}
-          {data.rider.vehicle_type && <> {data.rider.vehicle_type}</>}
-          {data.rider.vehicle_registration && <> · {data.rider.vehicle_registration}</>}</p>
+          {data.rider.vehicle_type && <> {data.rider.vehicle_type}</>}</p>
+        {data.rider.vehicle_registration && <p className="plate">{data.rider.vehicle_registration}</p>}
         {data.position && <p className="hint">
           Last location update {formatAge(age)}
           {stale && " (signal delayed — rider may still be moving)"}.</p>}
+        <p className="hint">For safety, contact details are shared only as authorised for this delivery.</p></div>
       </section>}
+      <section className="card"><h3>Share & support</h3>
+        <div className="row">
+          <button className="btn ghost" onClick={() => {
+            const url = window.location.href;
+            if (navigator.share) void navigator.share({ title: `YENKOPA ${data.reference}`, url }).catch(()=>{});
+            else void navigator.clipboard?.writeText(url);
+          }}>Share tracking link</button>
+          <Link className="btn ghost" to="/orders">My orders & support</Link>
+        </div>
+        <p className="hint">Share progress, never your delivery PIN. Give the PIN only to the rider at the door.</p>
+      </section>
       <section className="card"><h3>Progress</h3>
+        <Timeline stages={TRACKING_STAGES} current={trackingStageIndex(data.status)}/>
         <ul className="timeline">
           {data.timeline.map((t) => (
             <li key={t.status + t.at} className="done">

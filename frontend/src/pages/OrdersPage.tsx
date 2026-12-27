@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, type CodeReissueResponse, type CourierOrderResponse } from "../api";
 import { ghs } from "../lib/pricing";
+import { bucketCounts, orderBucket } from "../lib/customer";
+import { EmptyState, KpiCard, Skeleton, StatusBadge } from "../components/ui";
 
 const STATUS_LABEL: Record<string, string> = {
   SEARCHING: "Finding rider", ASSIGNED: "Rider assigned",
@@ -19,6 +21,8 @@ export default function OrdersPage() {
   const [name, setName] = useState(""); const [needsName, setNeedsName] = useState(false); const [saved, setSaved] = useState(false);
   const [reissued, setReissued] = useState<Record<string, CodeReissueResponse>>({});
   const [reissuing, setReissuing] = useState("");
+  const [filter, setFilter] = useState<"all"|"active"|"pending"|"completed">("all");
+  const [displayName, setDisplayName] = useState("");
   const reissue = (o: CourierOrderResponse) => {
     if (!window.confirm(`Reissue codes for ${o.reference}? The old pickup code and delivery PIN will stop working immediately.`)) return;
     setReissuing(o.id); setError("");
@@ -27,25 +31,35 @@ export default function OrdersPage() {
       .catch((e) => setError(e instanceof Error ? e.message : "Could not reissue codes."))
       .finally(() => setReissuing(""));
   };
-  useEffect(() => { api.me().then((m) => setNeedsName(!m.display_name)).catch(() => {}); }, []);
+  useEffect(() => { api.me().then((m) => { setNeedsName(!m.display_name); setDisplayName(m.display_name ?? ""); }).catch(() => {}); }, []);
   useEffect(() => {
     api.listOrders().then(setOrders)
       .catch((e) => setError(e instanceof Error ? e.message : "Could not load orders."));
   }, []);
   return (
     <main className="wrap">
-      <h1>My orders</h1>
+      <h1>{displayName ? `Welcome, ${displayName.split(" ")[0]}` : "My orders"}</h1>
+      <p className="hint">Your deliveries, payment state and live tracking in one place.</p>
+      {orders && <div className="grid three dashboard-kpis">
+        <KpiCard label="Active" value={bucketCounts(orders).active} hint="Rider assigned or moving"/>
+        <KpiCard label="Pending" value={bucketCounts(orders).pending} hint="Finding a rider"/>
+        <KpiCard label="Completed" value={bucketCounts(orders).completed} hint="Delivered, returned or closed"/>
+      </div>}
+      {orders && orders.length>0 && <div className="row filter-row" role="group" aria-label="Filter orders">
+        {(["all","active","pending","completed"] as const).map((f)=>
+          <button key={f} className={`tabbtn ${filter===f?"active":""}`} onClick={()=>setFilter(f)}>{f}</button>)}
+        <Link className="btn" to="/book">Send a Package</Link></div>}
       {needsName && !saved && <div className="card"><strong>Add your name</strong><p className="hint">Shown in the header instead of your phone number.</p><input value={name} onChange={(e) => setName(e.target.value)} placeholder="Full name" autoComplete="name" /> <button className="btn" disabled={name.trim().length < 2} onClick={() => api.updateProfileName(name).then(() => { setSaved(true); window.location.reload(); }).catch((e) => setError(e instanceof Error ? e.message : "Could not save name."))}>Save name</button></div>}
       {error && <div className="warn" role="alert">{error} <Link to="/auth">Sign in</Link></div>}
-      {!orders && !error && <p className="hint">Loading…</p>}
-      {orders?.length === 0 && <div className="card"><p>No deliveries yet.</p>
-        <Link className="btn" to="/book">Book your first delivery</Link></div>}
-      {orders?.map((o) => (
+      {!orders && !error && <Skeleton lines={4}/>}
+      {orders?.length === 0 && <EmptyState title="No deliveries yet" action={<Link className="btn" to="/book">Book your first delivery</Link>}>Send your first package and track it here.</EmptyState>}
+      {orders && orders.length>0 && orders.filter(o=>filter==="all"||orderBucket(o.status)===filter).length===0 &&
+        <EmptyState title={`No ${filter} deliveries`}>Try another filter, or book a new delivery.</EmptyState>}
+      {orders?.filter((o)=>filter==="all"||orderBucket(o.status)===filter).map((o) => (
         <article className="card" key={o.id}>
           <div className="row" style={{ justifyContent: "space-between" }}>
             <strong>{o.reference}</strong>
-            <span className={`pill ${o.status === "DELIVERED" ? "" : "amber"}`}>
-              {STATUS_LABEL[o.status] ?? o.status}</span>
+            <StatusBadge status={STATUS_LABEL[o.status] ?? o.status}/>
           </div>
           <table><tbody>
             <tr><td>Delivery fee</td><td>{ghs(o.delivery_fee_pesewas)}</td></tr>
