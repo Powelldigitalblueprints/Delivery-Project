@@ -341,3 +341,23 @@ def test_settings_env_names_and_defaults(monkeypatch) -> None:
     configured = Settings(_env_file=None)
     storage = get_storage_provider(configured, client=FakePresignClient())
     assert isinstance(storage, S3CompatibleStorage)
+
+
+def test_real_boto3_presign_has_no_checksum_param() -> None:
+    """Regression: boto3>=1.36 checksum defaults break R2 browser PUTs.
+
+    Real boto3 client, fake credentials, offline signing only.
+    """
+    pytest.importorskip("boto3")
+    storage = get_storage_provider(s3_settings())
+    assert isinstance(storage, S3CompatibleStorage)
+    config = storage._client.meta.config
+    assert config.request_checksum_calculation == "when_required"
+    assert config.response_checksum_validation == "when_required"
+    presigned = storage.presign_upload(
+        purpose="RIDER_DOCUMENT",
+        filename="id.pdf",
+        mime_type="application/pdf",
+        owner_user_id=OWNER,
+    )
+    assert "checksum" not in presigned.upload_url.lower()
