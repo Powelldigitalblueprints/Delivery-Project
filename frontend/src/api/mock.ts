@@ -13,6 +13,7 @@ import type {
   CourierQuoteCreate, CourierQuoteResponse, EarningsHistoryEntry,
   JobResponse, LockedCodeItem, OfferResponse, RecipientTrackingResponse,
   RiderDocumentResponse, RiderProfileResponse, RiderVehicleResponse,
+  MerchantBranch, MerchantProfile,
   SenderTrackingResponse, WithoutPinItem, YenkoPaApi,
 } from "./types";
 
@@ -31,6 +32,16 @@ const pin4 = () => String(Math.floor(1000 + Math.random() * 9000));
 export function createMockApi(): YenkoPaApi {
   const quotes = new Map<string, { payload: CourierQuoteCreate; quote: CourierQuoteResponse }>();
   const orders: CourierOrderResponse[] = [];
+  /* Phase 5 SAMPLE merchant (mock mode only, in-memory). */
+  let merchant: MerchantProfile | null = null;
+  const branches: MerchantBranch[] = [];
+  const mkBranch = (name: string, address: string, area: string, city: string): MerchantBranch => ({
+    id: uuid(), merchant_id: merchant?.id ?? "sample-merchant", name,
+    contact_phone_e164: null, address_line_1: address, address_line_2: null,
+    area, city, region: "Greater Accra", country_code: "GH",
+    latitude: null, longitude: null, place_id: null, opening_hours_note: null,
+    is_active: true, created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
+  });
   let online = false;
   let offer: OfferResponse | null = null;
   /* F3 SAMPLE rider job simulation (mirrors backend state machine). */
@@ -414,6 +425,33 @@ export function createMockApi(): YenkoPaApi {
       return order;
     },
     async listOrders() { await delay(200); return [...orders]; },
+    async getMerchant() { await delay(120);
+      if (!merchant) throw new ApiError(404, "Merchant application not found");
+      return merchant; },
+    async applyAsMerchant(payload) { await delay(200);
+      if (merchant) throw new ApiError(409, "A merchant application already exists for this account");
+      merchant = { id: uuid(), owner_user_id: uuid(), legal_name: payload.legal_name,
+        display_name: payload.display_name, business_type: payload.business_type,
+        registration_number: payload.registration_number ?? null,
+        tax_identification_number: null, contact_email: payload.contact_email ?? null,
+        contact_phone_e164: payload.contact_phone, description: payload.description ?? null,
+        status: "PENDING", rejection_reason: null, reviewed_at: null,
+        created_at: new Date().toISOString(), updated_at: new Date().toISOString() };
+      branches.push(mkBranch(payload.branch_name, payload.address_line_1, payload.area, payload.city));
+      return merchant; },
+    async updateMerchant(payload) { await delay(120);
+      if (!merchant) throw new ApiError(404, "Merchant application not found");
+      merchant = { ...merchant, ...payload,
+        contact_phone_e164: payload.contact_phone ?? merchant.contact_phone_e164,
+        updated_at: new Date().toISOString() };
+      return merchant; },
+    async listBranches() { await delay(120);
+      if (!merchant) throw new ApiError(404, "Merchant application not found");
+      return [...branches]; },
+    async addBranch(payload) { await delay(150);
+      if (!merchant) throw new ApiError(404, "Merchant application not found");
+      const b = mkBranch(payload.name, payload.address_line_1, payload.area, payload.city);
+      branches.push(b); return b; },
     async reissueCodes(orderId) {
       await delay(200);
       const order = orders.find((o) => o.id === orderId) ?? orders[0];

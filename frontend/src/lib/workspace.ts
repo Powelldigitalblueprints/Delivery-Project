@@ -25,9 +25,10 @@ export function bottomNav(ws: Workspace): NavItem[] {
       { to: "/admin?tab=finance", label: "Finance", icon: "list" }];
     case "merchant": return [
       { to: "/merchant", label: "Overview", icon: "grid" },
-      { to: "/book", label: "Send", icon: "box" },
-      { to: "/orders", label: "Orders", icon: "list" },
-      { to: "/auth", label: "Account", icon: "user" }];
+      { to: "/merchant?tab=deliveries", label: "Deliveries", icon: "box" },
+      { to: "/book", label: "Send", icon: "pin" },
+      { to: "/merchant?tab=branches", label: "Branches", icon: "list" },
+      { to: "/merchant?tab=profile", label: "Profile", icon: "user" }];
     default: return [
       { to: "/", label: "Home", icon: "home" },
       { to: "/book", label: "Book", icon: "box" },

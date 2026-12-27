@@ -8,6 +8,8 @@
  * contract and labels the gap instead of inventing an endpoint.
  */
 import type { DeliveryFeePayer, PaymentMethod } from "../lib/pricing";
+import type { BranchCreate, MerchantApplication, MerchantBranch, MerchantProfile, MerchantUpdate } from "../lib/merchant";
+export type { BranchCreate, MerchantApplication, MerchantBranch, MerchantProfile, MerchantUpdate };
 export type { DeliveryFeePayer, PaymentMethod };
 
 export interface TokenResponse {
@@ -273,6 +275,12 @@ export interface YenkoPaApi extends AdminApi {
   getPaymentConfig(): Promise<PaymentConfigResponse>;
   createPrepaidIntent(orderId: string): Promise<PaymentIntentResponse>;
   codMomoCheckout(taskId: string): Promise<CodMomoCheckoutResponse>;
+  /* Phase 5 merchant — existing backend only; bulk/settlements/invoices absent. */
+  getMerchant(): Promise<MerchantProfile>;
+  applyAsMerchant(payload: MerchantApplication): Promise<MerchantProfile>;
+  updateMerchant(payload: MerchantUpdate): Promise<MerchantProfile>;
+  listBranches(): Promise<MerchantBranch[]>;
+  addBranch(payload: BranchCreate): Promise<MerchantBranch>;
 }
 
 /* ---- F4 admin contracts (slice 8 + money/claims, verified 2026-12-24) ---- */
