@@ -106,6 +106,15 @@ services:
         value: https://yenkopa.com/book/payment-return
       - key: BACHS_CANCEL_URL
         value: https://yenkopa.com/book/payment-return
+      # --- Web Push (VAPID): all three unset = push disabled
+      # (fail-closed). Abdul generates one pair himself and enters
+      # the values here; see docs/web-push.md. Never in git/chat.
+      - key: VAPID_PUBLIC_KEY
+        sync: false
+      - key: VAPID_PRIVATE_KEY
+        sync: false
+      - key: VAPID_SUBJECT
+        sync: false
       # Storage provider unchosen: presign endpoints fail closed 501.
       - key: STORAGE_PROVIDER
         value: none

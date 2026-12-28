@@ -1,6 +1,6 @@
 from functools import lru_cache
 
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -205,6 +205,56 @@ class Settings(BaseSettings):
     # Remove the env var after the grant is logged; leaving it set is
     # a no-op but keeps a standing privilege path in config.
     admin_bootstrap_phone: str | None = None
+
+    # Web Push (VAPID). All three unset/empty = push disabled
+    # (fail-closed: config endpoint reports enabled=false, subscribe
+    # answers 503, no outbox rows, no worker loop). Abdul generates
+    # ONE pair himself and enters it in the deployment environment;
+    # never in git/chat. See docs/web-push.md. Public key is the
+    # base64url applicationServerKey; private key accepts base64url
+    # raw scalar, base64 DER, or PEM (app.modules.push.keys). Subject
+    # is the contact URI push services require: mailto: or https:.
+    vapid_public_key: str | None = None
+    vapid_private_key: str | None = None
+    vapid_subject: str | None = None
+
+    @property
+    def web_push_enabled(self) -> bool:
+        return bool(
+            self.vapid_public_key and self.vapid_private_key and self.vapid_subject
+        )
+
+    @field_validator("vapid_public_key", "vapid_private_key", "vapid_subject")
+    @classmethod
+    def _blank_vapid_is_unset(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        return value.strip()
+
+    @model_validator(mode="after")
+    def _validate_vapid(self) -> "Settings":
+        # Malformed/mismatched values fail loudly at startup; a merely
+        # INCOMPLETE set stays disabled (fail-closed) so placeholders
+        # can be added to the environment before keys exist.
+        if self.vapid_subject is not None and not (
+            self.vapid_subject.startswith("mailto:")
+            or self.vapid_subject.startswith("https://")
+        ):
+            raise ValueError("VAPID_SUBJECT must start with mailto: or https://")
+        if self.vapid_public_key is not None or self.vapid_private_key is not None:
+            from app.modules.push.keys import (
+                parse_private_key,
+                parse_public_key,
+                validate_key_pair,
+            )
+
+            if self.vapid_public_key is not None:
+                parse_public_key(self.vapid_public_key)
+            if self.vapid_private_key is not None:
+                parse_private_key(self.vapid_private_key)
+            if self.vapid_public_key is not None and self.vapid_private_key is not None:
+                validate_key_pair(self.vapid_public_key, self.vapid_private_key)
+        return self
 
     @field_validator("admin_bootstrap_phone")
     @classmethod

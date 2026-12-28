@@ -25,6 +25,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { RIDER_TABS, riderNextAction, riderTabFromSearch, type RiderTab } from "../lib/riderWorkspace";
 import { EmptyState, KpiCard, Skeleton, StatusBadge } from "../components/ui";
 import { inferUploadMimeType } from "../lib/upload";
+import PushOptIn from "../components/PushOptIn";
 
 const MapView = lazy(() => import("../components/map/MapView"));
 
@@ -328,6 +329,7 @@ export default function RiderPage() {
           hint={earnings ? `${earnings.completed_deliveries} completed` : undefined} />
       </div>
       {!profile && !noProfile && <Skeleton lines={2} />}
+      <PushOptIn audience="rider" />
       </>}
       {(tab === "dashboard" || tab === "offers" || tab === "active") && (
       <section className="card">
