@@ -1379,3 +1379,29 @@ def test_cod_momo_checkout_before_pickup_rejected(db: Session):
     db.flush()
     assert collection.status == "PENDING_PROVIDER"
     assert intent is not None
+
+
+def test_quote_schema_rejects_negative_amounts():
+    """P1: negative COD/declared amounts fail schema validation (ge=0),
+    and the GH₵500 cash cap is enforced in create_quote (see
+    test_quote_caps_refuse_above_limit)."""
+    from pydantic import ValidationError
+
+    base = dict(
+        sender_name="Ama", sender_phone="0241234567",
+        recipient_name="Kojo", recipient_phone="0207654321",
+        pickup={"address_text": "x", "area": "Osu", "city": "Accra",
+                "latitude": 5.556, "longitude": -0.182},
+        dropoff={"address_text": "y", "area": "Labadi", "city": "Accra",
+                 "latitude": 5.564, "longitude": -0.143},
+        payment_method="COD_CASH",
+    )
+    pkg = {"category": "PARCEL", "description": "books", "weight_kg": 1,
+           "size_band": "SMALL", "prohibited_items_attested": True,
+           "attestation_version": "v1"}
+    with pytest.raises(ValidationError):
+        CourierQuoteCreate(**base, package=pkg, cod_amount_pesewas=-5000)
+    with pytest.raises(ValidationError):
+        CourierQuoteCreate(
+            **base, cod_amount_pesewas=1000,
+            package={**pkg, "declared_value_pesewas": -1})

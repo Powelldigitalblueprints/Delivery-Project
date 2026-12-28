@@ -47,7 +47,7 @@ td:last-child,th:last-child{text-align:right;font-variant-numeric:tabular-nums}
 .toggle.on{background:var(--green)}.toggle.on::after{left:36px}
 .countdown{font-size:2rem;font-weight:850;color:var(--danger)}
 .footer{color:var(--muted);font-size:.85rem;text-align:center;padding:2rem 1rem}
-.check{display:flex;gap:.7rem;align-items:flex-start;margin:.9rem 0}.check input{width:auto;margin-top:.25rem;transform:scale(1.35)}
+.check{display:flex;gap:.7rem;align-items:flex-start;margin:.9rem 0}.check input{width:1.25rem;height:1.25rem;min-height:0;padding:0;margin-top:.2rem;flex:none;accent-color:var(--green)}
 .radio-card{border:2px solid var(--line);border-radius:14px;padding:.9rem 1rem;margin:.6rem 0;cursor:pointer;display:block;font-weight:600}
 .radio-card.sel{border-color:var(--green);background:#e6f4ec}
 

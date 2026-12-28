@@ -2,8 +2,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, API_MODE, ApiError, type CourierOrderResponse, type CourierQuoteCreate, type CourierQuoteResponse, type PaymentConfigResponse } from "../api";
 import { checkZone, PILOT_ZONE_NAME, PRESET_PLACES } from "../lib/geofence";
-import { ghs, pesewasFromGhs, quoteBreakdown, type PaymentMethod } from "../lib/pricing";
-import { bookingErrorStep, normalizeGhanaPhone, validateBooking, type BookingDraft } from "../lib/validation";
+import { ghs, quoteBreakdown, type PaymentMethod } from "../lib/pricing";
+import { bookingErrorStep, normalizeGhanaPhone, parseGhsAmount, sameLocationWarning, validateBooking, validateDetailsStep, type BookingDraft } from "../lib/validation";
+import { savePendingPayment } from "../lib/paymentReturn";
 import PinDropPanel from "../components/PinDropPanel";
 import type { PinId } from "../components/map/MapView";
 import type { LatLng } from "../lib/geo";
@@ -69,7 +70,29 @@ export default function BookPage() {
   }, [quote]);
   const set = <K extends keyof BookingDraft>(k: K, v: BookingDraft[K]) => {
     setD((p) => ({ ...p, [k]: v })); setQuote(null);
+    setErrors((prev) => {
+      if (!prev[k as string]) return prev;
+      const next = { ...prev }; delete next[k as string]; return next;
+    });
   };
+  // Raw GH₵ inputs: negatives/malformed amounts error inline immediately
+  // (never silently become GH₵0), and caps are checked as the user types.
+  function setAmount(which: "declared" | "cod", raw: string) {
+    const { pesewas, error } = parseGhsAmount(raw);
+    if (which === "declared") { setDeclaredGhs(raw); set("declaredValuePesewas", pesewas); }
+    else { setCodGhs(raw); set("codAmountPesewas", pesewas); }
+    const key = which === "declared" ? "declaredValue" : "codAmount";
+    const draft = which === "declared"
+      ? { ...d, declaredValuePesewas: pesewas } : { ...d, codAmountPesewas: pesewas };
+    const live = error ?? validateBooking(draft)[key] ?? null;
+    // An untouched/empty goods amount is only an error at quote time.
+    const show = which === "cod" && raw.trim() === "" ? null : live;
+    setErrors((prev) => {
+      const next = { ...prev };
+      if (show) next[key] = show; else delete next[key];
+      return next;
+    });
+  }
 
   const zone = useMemo(() => checkZone(
     { latitude: d.pickupLat, longitude: d.pickupLng },
@@ -111,6 +134,11 @@ export default function BookPage() {
   }
   async function getQuote() {
     const errs = validateBooking(d);
+    const declaredErr = parseGhsAmount(declaredGhs).error;
+    if (declaredErr) errs.declaredValue = declaredErr;
+    const codErr = d.paymentMethod !== "MOMO_PREPAID"
+      ? parseGhsAmount(codGhs).error : null;
+    if (codErr) errs.codAmount = codErr;
     setErrors(errs);
     if (Object.keys(errs).length) {
       setFatalAuth(false);
@@ -138,6 +166,10 @@ export default function BookPage() {
       if (d.paymentMethod === "MOMO_PREPAID") {
         try {
           const intent = await api.createPrepaidIntent(o.id);
+          // So /book/payment-return can find this order even if Bachs
+          // sends no query params back.
+          savePendingPayment({ orderId: o.id, reference: o.reference,
+            intentId: intent.id, at: Date.now() });
           if (API_MODE === "live" && intent.checkout_url) {
             window.location.assign(intent.checkout_url);
             return;
@@ -158,7 +190,26 @@ export default function BookPage() {
     else { set("dropoffLat", pos.latitude); set("dropoffLng", pos.longitude); set("dropoffArea", "Custom pin"); }
   }
   function onActivePinChange(pin: PinId) { setActivePin(pin); }
-  function goStep(next: number) { setStep(next); }
+  function goStep(next: number) {
+    if (next > step) {
+      // Block advancing with incomplete details: inline errors on every
+      // missing/invalid field, stay on this screen.
+      const errs = validateDetailsStep(d);
+      const declaredErr = parseGhsAmount(declaredGhs).error;
+      if (declaredErr) errs.declaredValue = declaredErr;
+      setErrors(errs);
+      if (Object.keys(errs).length) {
+        setFatalAuth(false);
+        setFatal("Please complete the highlighted field(s) before seeing the price.");
+        requestAnimationFrame(() =>
+          document.querySelector(".err")?.scrollIntoView({ behavior: "smooth", block: "center" }));
+        return;
+      }
+      setFatal("");
+    }
+    setStep(next);
+  }
+  const samePlace = sameLocationWarning(d);
   const placeSelect = (which: "pickup" | "dropoff") => (
     <select aria-label={`${which} area`} value={which === "pickup" ? d.pickupArea : d.dropoffArea}
       onChange={(e) => {
@@ -172,7 +223,7 @@ export default function BookPage() {
       {PRESET_PLACES.map((p) => <option key={p.area} value={p.area}>{p.label}</option>)}
     </select>
   );
-  const err = (k: string) => errors[k] ? <div className="err">{errors[k]}</div> : null;
+  const err = (k: string) => errors[k] ? <div className="err" role="alert">{errors[k]}</div> : null;
   const fatalBox = fatal ? (
     <div className="warn" role="alert" ref={fatalRef} tabIndex={-1}>
       {fatal}{" "}
@@ -207,6 +258,7 @@ export default function BookPage() {
           {!zone.dropoffInZone && "dropoff "}looks outside {PILOT_ZONE_NAME}.
           We may not find a rider yet — you can still request, or join the waitlist via support.</div>)}
 
+      {samePlace && <div className="warn" role="alert">{samePlace}</div>}
       {true && (
         <PinDropPanel
           pickup={{ latitude: d.pickupLat, longitude: d.pickupLng }}
@@ -253,7 +305,7 @@ export default function BookPage() {
             <option value="LARGE">Large</option></select></div></div>
         <label>Declared value (GH₵)</label>
         <input inputMode="decimal" value={declaredGhs} placeholder="0"
-          onChange={(e) => { setDeclaredGhs(e.target.value); set("declaredValuePesewas", pesewasFromGhs(e.target.value)); }} />{err("declaredValue")}
+          onChange={(e) => setAmount("declared", e.target.value)} aria-invalid={!!errors.declaredValue} />{err("declaredValue")}
         <p className="hint">Included cover up to GH₵250 of declared value. Declared over GH₵500 needs protection.</p>
         <label className="check"><input type="checkbox" checked={d.protectionSelected}
           onChange={(e) => set("protectionSelected", e.target.checked)} />
@@ -273,13 +325,18 @@ export default function BookPage() {
           .map(([m, title, sub]) => (
             <label key={m} className={`radio-card ${d.paymentMethod === m ? "sel" : ""}`}>
               <input type="radio" name="pay" disabled={m !== "COD_CASH" && !momoAvailable} checked={d.paymentMethod === m}
-                onChange={() => { set("paymentMethod", m); if (m === "MOMO_PREPAID") set("deliveryFeePayer", "SENDER"); }} />{" "}
+                onChange={() => { set("paymentMethod", m); if (m === "MOMO_PREPAID") set("deliveryFeePayer", "SENDER");
+                  const codLive = parseGhsAmount(codGhs).error
+                    ?? validateBooking({ ...d, paymentMethod: m }).codAmount;
+                  setErrors((prev) => { const next = { ...prev };
+                    if (codLive && codGhs.trim() !== "") next.codAmount = codLive;
+                    else delete next.codAmount; return next; }); }} />{" "}
               {title}<div className="hint">{sub}</div></label>))}
         {!momoAvailable && <div className="warn">MoMo payments are temporarily unavailable — pay at the door in cash. Your courier still runs.</div>}
         {d.paymentMethod !== "MOMO_PREPAID" && <>
           <label>Goods amount recipient pays (GH₵)</label>
           <input inputMode="decimal" value={codGhs} placeholder="e.g. 150"
-            onChange={(e) => { setCodGhs(e.target.value); set("codAmountPesewas", pesewasFromGhs(e.target.value)); }} />{err("codAmount")}
+            onChange={(e) => setAmount("cod", e.target.value)} aria-invalid={!!errors.codAmount} />{err("codAmount")}
           <label>Who pays the delivery fee?</label>
           <select value={d.deliveryFeePayer} onChange={(e) => set("deliveryFeePayer", e.target.value as "SENDER" | "RECIPIENT")}>
             <option value="RECIPIENT">Recipient (at the door)</option>

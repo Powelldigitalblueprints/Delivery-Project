@@ -1,4 +1,4 @@
-import { PRICING, type PaymentMethod } from "./pricing";
+import { haversineM, PRICING, type PaymentMethod } from "./pricing";
 
 /** Ghana mobile: 0XX XXX XXXX or +233 XX XXX XXXX (backend normalises to E.164). */
 export function isValidGhanaPhone(raw: string): boolean {
@@ -46,13 +46,17 @@ export function validateBooking(d: BookingDraft): Record<string, string> {
   if (!d.description.trim()) e.description = "Say what is in the parcel.";
   if (!(d.weightKg > 0 && d.weightKg <= 15)) e.weightKg = "Motorcycle limit is 15 kg.";
   if (!d.prohibitedAttested) e.prohibitedAttested = "You must confirm no prohibited items.";
+  if (d.declaredValuePesewas < 0)
+    e.declaredValue = "Declared value cannot be negative.";
+  if (d.codAmountPesewas < 0)
+    e.codAmount = "Goods amount cannot be negative.";
   const declaredCap = d.protectionSelected
     ? PRICING.protectedMaxDeclaredPesewas : PRICING.maxDeclaredPesewas;
   if (d.declaredValuePesewas > declaredCap)
     e.declaredValue = d.protectionSelected
       ? "Declared value cannot exceed GH₵2,000 even with protection."
       : "Declared value over GH₵500 needs protection (covers up to GH₵2,000).";
-  if (d.protectionSelected && d.declaredValuePesewas <= 0)
+  if (!e.declaredValue && d.protectionSelected && d.declaredValuePesewas <= 0)
     e.declaredValue = "Protection needs a declared value above GH₵0.";
   if (d.paymentMethod === "MOMO_PREPAID" && d.codAmountPesewas > 0)
     e.codAmount = "Prepaid orders cannot carry a COD amount.";
@@ -60,7 +64,7 @@ export function validateBooking(d: BookingDraft): Record<string, string> {
     e.codAmount = "Cash on delivery is capped at GH₵500 per order. Use COD MoMo for more.";
   if (d.paymentMethod === "COD_MOMO" && d.codAmountPesewas > PRICING.codMomoMaxPesewas)
     e.codAmount = "COD MoMo is capped at GH₵2,000 per order.";
-  if (d.paymentMethod !== "MOMO_PREPAID" && d.codAmountPesewas <= 0)
+  if (!e.codAmount && d.paymentMethod !== "MOMO_PREPAID" && d.codAmountPesewas <= 0)
     e.codAmount = "Enter the amount the recipient will pay for the goods.";
   return e;
 }
@@ -78,4 +82,43 @@ export function bookingErrorStep(errors: Record<string, string>): number {
   };
   const steps = Object.keys(errors).map((k) => stepOf[k] ?? 3);
   return steps.length ? Math.min(...steps) : 3;
+}
+
+/**
+ * Parse a raw GH₵ amount typed by the user. Unlike pesewasFromGhs (which
+ * silently maps anything unparseable to 0), this reports negatives and
+ * malformed input so "-50" can never slip through as GH₵0.
+ * Empty input is GH₵0 with no error (required-ness is checked separately).
+ */
+export function parseGhsAmount(raw: string): { pesewas: number; error: string | null } {
+  const cleaned = raw.trim().replace(/,/g, "");
+  if (cleaned === "") return { pesewas: 0, error: null };
+  if (/^-/.test(cleaned))
+    return { pesewas: 0, error: "Amount cannot be negative. Enter GH₵0 or more." };
+  if (!/^\d+(\.\d{1,2})?$/.test(cleaned))
+    return { pesewas: 0, error: "Enter an amount like 150 or 150.50." };
+  return { pesewas: Math.round(Number.parseFloat(cleaned) * 100), error: null };
+}
+
+/** Step-0 (Delivery details) errors only — everything except the goods
+ *  amount, which is chosen on the Quote & pay screen. Used to block
+ *  advancing from an incomplete first screen. */
+export function validateDetailsStep(d: BookingDraft): Record<string, string> {
+  const { codAmount: _cod, ...rest } = validateBooking(d);
+  return rest;
+}
+
+/** Non-blocking warning when pickup and dropoff look like the same place
+ *  (pins within 100 m, or identical area + address text). */
+export function sameLocationWarning(d: BookingDraft): string | null {
+  const metres = haversineM(
+    { latitude: d.pickupLat, longitude: d.pickupLng },
+    { latitude: d.dropoffLat, longitude: d.dropoffLng });
+  const norm = (v: string) => v.trim().toLowerCase().replace(/\s+/g, " ");
+  const sameText = norm(d.pickupAddress) !== "" &&
+    norm(d.pickupAddress) === norm(d.dropoffAddress) &&
+    norm(d.pickupArea) === norm(d.dropoffArea);
+  if (metres <= 100 || sameText)
+    return "Pickup and dropoff look like the same place. Check the pins and addresses before you continue.";
+  return null;
 }
