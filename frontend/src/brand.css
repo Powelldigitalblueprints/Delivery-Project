@@ -241,3 +241,17 @@ body{font-family:var(--yk-font)}
 .trust-nav{display:flex;gap:1.2rem;flex-wrap:wrap;margin-top:1.5rem}
 .trust-nav a{min-height:48px;display:inline-flex;align-items:center}
 .support-channels{list-style:none;padding:0}
+
+/* P1: radio/checkbox must never inherit text-input sizing. The
+   `.wrap .card input { width:100% }` + `input { min-height:48px }` rules
+   above out-specify `.check input`, rendering giant controls. */
+input[type="checkbox"], input[type="radio"],
+.wrap .card input[type="checkbox"], .wrap .card input[type="radio"],
+.check input[type="checkbox"], .radio-card input[type="radio"] {
+  width: 1.25rem; height: 1.25rem; min-height: 0; min-width: 0;
+  padding: 0; margin: 0; flex: none; vertical-align: middle;
+  accent-color: var(--yk-forest); transform: none;
+}
+.check { align-items: flex-start; }
+.check input[type="checkbox"] { margin-top: .2rem; }
+.radio-card input[type="radio"] { margin-right: .45rem; }
