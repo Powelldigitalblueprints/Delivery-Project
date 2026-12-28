@@ -5,6 +5,8 @@ import { PRESET_PLACES } from "./lib/geofence";
 import { quickBookingPath } from "./lib/customer";
 import { Icon } from "./components/ui";
 import Layout from "./components/Layout";
+import RequireAuth from "./components/RequireAuth";
+import TrackEntryPage from "./pages/TrackEntryPage";
 import AuthPage from "./pages/AuthPage";
 // Booking + tracking carry the lazy Leaflet map chunk; keep them out of
 // the initial bundle so the home/auth shell stays lean (F2).
@@ -13,12 +15,12 @@ const TrackingPage = lazy(() => import("./pages/TrackingPage"));
 const SenderTrackingPage = lazy(() =>
   import("./pages/TrackingPage").then((m) => ({ default: m.SenderTrackingPage })));
 import OrdersPage from "./pages/OrdersPage";
+import PaymentReturnPage from "./pages/PaymentReturnPage";
 const AdminPage = lazy(() => import("./pages/AdminPage"));
 import RiderPage from "./pages/RiderPage";
 import MerchantPage from "./pages/MerchantPage";
 import AdminRoute from "./components/AdminRoute";
-import RequireAuth from "./components/RequireAuth";
-import TrackEntryPage from "./pages/TrackEntryPage";
+import { NotFoundPage, PrivacyPage, RefundPage, SupportPage, TermsPage } from "./pages/TrustPages";
 
 function HomePage() {
   const nav = useNavigate();
@@ -87,9 +89,8 @@ function HomePage() {
           .map(([q,a])=><details className="card faq" key={q}><summary>{q}</summary><p>{a}</p></details>)}
       </section>
 
-      <section className="home-cta"><div><h2>Customer Support</h2><p>Need help with a delivery? Open your order for tracking and code reissue, or sign in to continue.</p></div>
-        <Link className="btn" to="/auth">Sign in</Link></section>
-      <footer className="home-footer"><strong>YENKOPA</strong> · Let's Get Moving. · Accra pilot · Pay at the door. PIN at the door. Covered.</footer>
+      <section className="home-cta"><div><h2>Customer Support</h2><p>Need help with a delivery? Open your order for tracking and code reissue, or visit Support.</p></div>
+        <Link className="btn" to="/support">Support</Link></section>
     </main>
   );
 }
@@ -102,6 +103,8 @@ export default function App() {
         <Route path="/book" element={
           <Suspense fallback={<main className="wrap"><p className="hint">Loading booking…</p></main>}>
             <BookPage /></Suspense>} />
+        <Route path="/book/payment-return" element={<PaymentReturnPage />} />
+        <Route path="/payment-return" element={<PaymentReturnPage />} />
         <Route path="/auth" element={<AuthPage />} />
         <Route path="/orders" element={<OrdersPage />} />
         <Route path="/orders/:orderId/track" element={
@@ -111,14 +114,19 @@ export default function App() {
         <Route path="/t/:token" element={
           <Suspense fallback={<main className="wrap"><p className="hint">Loading tracking…</p></main>}>
             <TrackingPage /></Suspense>} />
-        {/* Backend SMS links are built as /track/<token>: same view. */}
+        {/* Backend SMS links were built as /track/<token>: same view. */}
         <Route path="/track/:token" element={
           <Suspense fallback={<main className="wrap"><p className="hint">Loading tracking…</p></main>}>
             <TrackingPage /></Suspense>} />
         <Route path="/merchant" element={<RequireAuth><MerchantPage /></RequireAuth>} />
         <Route path="/rider" element={<RequireAuth><RiderPage /></RequireAuth>} />
         <Route path="/admin" element={<AdminRoute><Suspense fallback={<main className="wrap"><p className="hint">Loading admin…</p></main>}><AdminPage /></Suspense></AdminRoute>} />
-        <Route path="*" element={<Navigate to="/" replace />} />
+        <Route path="/support" element={<SupportPage />} />
+        <Route path="/terms" element={<TermsPage />} />
+        <Route path="/privacy" element={<PrivacyPage />} />
+        <Route path="/refund" element={<RefundPage />} />
+        <Route path="/refunds" element={<Navigate to="/refund" replace />} />
+        <Route path="*" element={<NotFoundPage />} />
       </Route>
     </Routes>
   );
