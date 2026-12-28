@@ -225,6 +225,12 @@ export interface YenkoPaApi extends AdminApi {
   register(phone: string, password: string, fullName?: string): Promise<MessageResponse>;
   verifyPhone(phone: string, code: string): Promise<MessageResponse>;
   login(phone: string, password: string): Promise<TokenResponse>;
+  /** Revoke the server session and clear stored tokens. */
+  logout(): Promise<void>;
+  /** SMS-code password reset (backend /auth/password-reset/*). */
+  requestPasswordReset(phone: string): Promise<MessageResponse>;
+  confirmPasswordReset(phone: string, code: string,
+    newPassword: string): Promise<MessageResponse>;
   me(): Promise<UserResponse>;
   updateProfileName(fullName: string): Promise<unknown>;
   createQuote(payload: CourierQuoteCreate): Promise<CourierQuoteResponse>;

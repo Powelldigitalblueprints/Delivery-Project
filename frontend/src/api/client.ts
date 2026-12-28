@@ -7,13 +7,36 @@ import { AUTH_CHANGED_EVENT } from "../lib/auth";
 import { inferUploadMimeType } from "../lib/upload";
 
 const TOKEN_KEY = "yenkopa.access_token";
+const REFRESH_KEY = "yenkopa.refresh_token";
 export const getAccessToken = () => localStorage.getItem(TOKEN_KEY);
-export const setAccessToken = (t: string | null) => {
-  if (t) localStorage.setItem(TOKEN_KEY, t);
-  else localStorage.removeItem(TOKEN_KEY);
+export const getRefreshToken = () => localStorage.getItem(REFRESH_KEY);
+/** A stored refresh token alone is still a live session: the access
+ *  token (15 min) is renewed from it on the next 401 (see call()). */
+export const hasSession = () => Boolean(getAccessToken() || getRefreshToken());
+function notifyAuthChanged() {
   // Layout header listens for this so Sign in <-> account updates without reload.
   if (typeof window !== "undefined")
     window.dispatchEvent(new Event(AUTH_CHANGED_EVENT));
+}
+/** Store the full token pair. The refresh token must be kept: dropping
+ *  it (the old behaviour) signed users out when the access token
+ *  expired after ~15 minutes. */
+export const setTokens = (tokens: TokenResponse | null) => {
+  if (tokens) {
+    localStorage.setItem(TOKEN_KEY, tokens.access_token);
+    localStorage.setItem(REFRESH_KEY, tokens.refresh_token);
+  } else {
+    localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(REFRESH_KEY);
+  }
+  notifyAuthChanged();
+};
+export const clearSession = () => setTokens(null);
+export const setAccessToken = (t: string | null) => {
+  // Clearing the access token ends the session, refresh token included.
+  if (!t) { clearSession(); return; }
+  localStorage.setItem(TOKEN_KEY, t);
+  notifyAuthChanged();
 };
 
 export class ApiError extends Error {
@@ -32,7 +55,47 @@ export const newIdempotencyKey = (): string =>
 /** Live client: talks to VITE_API_BASE_URL (must include /api/v1). */
 export function createLiveApi(baseUrl: string): YenkoPaApi {
   const base = baseUrl.replace(/\/$/, "");
-  async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
+  // Paths whose 401 means "bad credentials/code", not an expired
+  // session: never refresh-retry them, never clear a stored session.
+  const NO_REFRESH_PATHS = ["/auth/login", "/auth/refresh", "/auth/register",
+    "/auth/verify-phone", "/auth/resend-verification",
+    "/auth/password-reset/request", "/auth/password-reset/confirm"];
+  // Single-flight: concurrent 401s share one refresh. Refresh tokens
+  // rotate server-side, so parallel refreshes would invalidate each
+  // other and sign the user out.
+  let refreshInFlight: Promise<boolean> | null = null;
+  function refreshSession(): Promise<boolean> {
+    if (!refreshInFlight) {
+      refreshInFlight = (async () => {
+        const refreshToken = getRefreshToken();
+        if (!refreshToken) return false;
+        let res: Response;
+        try {
+          res = await fetch(`${base}/auth/refresh`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ refresh_token: refreshToken }),
+          });
+        } catch {
+          return false; // network/cold start: keep tokens, retry later
+        }
+        if (res.status === 401) {
+          // Refresh token rejected/expired/revoked: session is over.
+          // Only clear if nobody stored a newer session meanwhile.
+          if (getRefreshToken() === refreshToken) clearSession();
+          return false;
+        }
+        if (!res.ok) return false; // transient server error: keep tokens
+        const tokens = (await res.json()) as TokenResponse;
+        if (getRefreshToken() === refreshToken) setTokens(tokens);
+        return true;
+      })().finally(() => { refreshInFlight = null; });
+    }
+    return refreshInFlight;
+  }
+
+  async function call<T>(path: string, init: RequestInit = {},
+    retried = false): Promise<T> {
     const headers: Record<string, string> =
       init.body instanceof FormData ? {} : { "Content-Type": "application/json" };
     const token = getAccessToken();
@@ -45,6 +108,19 @@ export function createLiveApi(baseUrl: string): YenkoPaApi {
       throw new ApiError(0, "No connection. Check your network and try again — nothing was booked.");
     }
     if (!res.ok) {
+      // Expired access token: renew once from the refresh token and
+      // replay the original request (same body/headers, new bearer).
+      if (res.status === 401 && !retried
+          && !NO_REFRESH_PATHS.some((p) => path.startsWith(p))) {
+        const current = getAccessToken();
+        if (current && current !== token) {
+          // Another call/tab already rotated the session: just retry.
+          return call<T>(path, init, true);
+        }
+        if (getRefreshToken() && await refreshSession())
+          return call<T>(path, init, true);
+        if (!getRefreshToken()) clearSession();
+      }
       let detail = `Request failed (${res.status}).`;
       let code: string | null = null;
       let providerCode: string | null = null;
@@ -70,9 +146,6 @@ export function createLiveApi(baseUrl: string): YenkoPaApi {
             + (providerStatus ? `, HTTP ${providerStatus}` : "") + ")";
         }
       } catch { /* keep default */ }
-      // Expired/rejected session: drop the stale token so the header and
-      // pages stop pretending the user is signed in.
-      if (res.status === 401) setAccessToken(null);
       throw new ApiError(res.status, detail, code, providerCode, providerMessage, providerStatus);
     }
     return (await res.json()) as T;
@@ -100,9 +173,20 @@ export function createLiveApi(baseUrl: string): YenkoPaApi {
     verifyPhone: (phone, code) => post("/auth/verify-phone", { phone, code }),
     async login(phone, password) {
       const tokens = await post<TokenResponse>("/auth/login", { phone, password });
-      setAccessToken(tokens.access_token);
+      setTokens(tokens);
       return tokens;
     },
+    async logout() {
+      // Revoke the server session (refresh token dies with it); local
+      // tokens are cleared even if the request cannot reach the API.
+      try { await post("/auth/logout", {}); }
+      finally { clearSession(); }
+    },
+    requestPasswordReset: (phone) =>
+      post("/auth/password-reset/request", { phone }),
+    confirmPasswordReset: (phone, code, newPassword) =>
+      post("/auth/password-reset/confirm",
+        { phone, code, new_password: newPassword }),
     me: () => call("/auth/me"),
     async createQuote(payload: CourierQuoteCreate) {
       const quote = await post<CourierQuoteResponse>("/courier/quotes", payload);

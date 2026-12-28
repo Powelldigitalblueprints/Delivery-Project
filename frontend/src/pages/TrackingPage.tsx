@@ -93,6 +93,8 @@ function TrackingScreen({ load, shareToken, audience }: {
       <h2>This tracking link is not available</h2>
       <p>It may have expired or been replaced. Ask the sender for a fresh link,
         or contact YENKOPA support. No delivery details are shown here.</p>
+      <p><Link className="btn" to="/track">Enter a tracking link</Link>{" "}
+        <Link className="btn ghost" to="/orders">Sender? My orders</Link></p>
     </section></main>
   );
   if (!data) return <main className="wrap"><h1>Tracking your delivery</h1><Skeleton lines={5}/></main>;
@@ -186,7 +188,9 @@ function TrackingScreen({ load, shareToken, audience }: {
             if (navigator.share) void navigator.share({ title: `YENKOPA ${data.reference}`, url }).catch(()=>{});
             else void navigator.clipboard?.writeText(url);
           }}>Share tracking link</button>
-          <Link className="btn ghost" to="/orders">My orders & support</Link>
+          {audience === "sender"
+            ? <Link className="btn ghost" to="/orders">My orders & support</Link>
+            : <Link className="btn ghost" to="/track">Track another delivery</Link>}
         </div>
         <p className="hint">Share progress, never your delivery PIN. Give the PIN only to the rider at the door.</p>
       </section>

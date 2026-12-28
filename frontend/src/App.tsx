@@ -5,6 +5,8 @@ import { PRESET_PLACES } from "./lib/geofence";
 import { quickBookingPath } from "./lib/customer";
 import { Icon } from "./components/ui";
 import Layout from "./components/Layout";
+import RequireAuth from "./components/RequireAuth";
+import TrackEntryPage from "./pages/TrackEntryPage";
 import AuthPage from "./pages/AuthPage";
 // Booking + tracking carry the lazy Leaflet map chunk; keep them out of
 // the initial bundle so the home/auth shell stays lean (F2).
@@ -37,7 +39,7 @@ function HomePage() {
           </div>
           <div className="home-actions">
             <Link className="btn amber" to="/book">Send a Package</Link>
-            <Link className="btn ghost" to="/orders">Track a Delivery</Link>
+            <Link className="btn ghost" to="/track">Track a Delivery</Link>
           </div>
         </div>
         <form className="quick-book" aria-label="Quick booking"
@@ -73,8 +75,8 @@ function HomePage() {
 
       <section className="home-section"><div className="home-section-heading"><h2>Delivery Services</h2>
         <p>Same-city parcel delivery in our Accra pilot areas, with cash on delivery, MoMo on delivery, or prepaid MoMo.</p></div>
-        <div className="home-cta"><div><h2>Track Your Package</h2><p>Recipients get a tracking link by SMS. Senders track live from My orders.</p></div>
-          <Link className="btn" to="/orders">Track a Delivery</Link></div></section>
+        <div className="home-cta"><div><h2>Track Your Package</h2><p>Recipients get a tracking link by SMS — no account needed. Senders track live from My orders.</p></div>
+          <Link className="btn" to="/track">Track a Delivery</Link></div></section>
 
       <section className="home-section"><div className="home-section-heading"><h2>Business Delivery Solutions</h2>
         <p>Sellers can send single deliveries today with COD collection. Bulk tools are coming soon — we will not advertise them until they work.</p></div>
@@ -108,11 +110,16 @@ export default function App() {
         <Route path="/orders/:orderId/track" element={
           <Suspense fallback={<main className="wrap"><p className="hint">Loading tracking…</p></main>}>
             <SenderTrackingPage /></Suspense>} />
+        <Route path="/track" element={<TrackEntryPage />} />
         <Route path="/t/:token" element={
           <Suspense fallback={<main className="wrap"><p className="hint">Loading tracking…</p></main>}>
             <TrackingPage /></Suspense>} />
-        <Route path="/merchant" element={<MerchantPage />} />
-        <Route path="/rider" element={<RiderPage />} />
+        {/* Backend SMS links were built as /track/<token>: same view. */}
+        <Route path="/track/:token" element={
+          <Suspense fallback={<main className="wrap"><p className="hint">Loading tracking…</p></main>}>
+            <TrackingPage /></Suspense>} />
+        <Route path="/merchant" element={<RequireAuth><MerchantPage /></RequireAuth>} />
+        <Route path="/rider" element={<RequireAuth><RiderPage /></RequireAuth>} />
         <Route path="/admin" element={<AdminRoute><Suspense fallback={<main className="wrap"><p className="hint">Loading admin…</p></main>}><AdminPage /></Suspense></AdminRoute>} />
         <Route path="/support" element={<SupportPage />} />
         <Route path="/terms" element={<TermsPage />} />

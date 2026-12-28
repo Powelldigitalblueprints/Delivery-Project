@@ -12,7 +12,7 @@ describe("header account label", () => {
   });
   it("only auth rejections expire the session", () => {
     expect(isSessionExpired(401)).toBe(true);
-    expect(isSessionExpired(403)).toBe(true);
+    expect(isSessionExpired(403)).toBe(false); // permission, not expiry
     expect(isSessionExpired(0)).toBe(false); // network / cold start
     expect(isSessionExpired(500)).toBe(false);
     expect(isSessionExpired(undefined)).toBe(false);

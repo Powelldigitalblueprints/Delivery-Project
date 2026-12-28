@@ -19,5 +19,5 @@ export const api: YenkoPaApi = useMocks ? createMockApi() : createLiveApi(baseUr
 export const API_MODE = api.mode;
 /** REST base (includes /api/v1); tracking WebSocket URL derives from it. */
 export const API_BASE_URL = baseUrl;
-export { ApiError, getAccessToken, setAccessToken } from "./client";
+export { ApiError, clearSession, getAccessToken, getRefreshToken, hasSession, setAccessToken, setTokens } from "./client";
 export type * from "./types";

@@ -345,7 +345,7 @@ export default function RiderPage() {
             </div>
             <div className="hint">Location every {RIDER_RULES.heartbeatSeconds}s
               {fixAge != null ? ` · last fix ${fixAge}s ago` : " · no fix yet"}
-              {isMock ? " (SAMPLE)" : ""}. Keep app open, screen on (F7 Android app later).</div>
+              {isMock ? " (SAMPLE)" : ""}. Keep the app open with the screen on while you are online.</div>
           </div>
           <button className={`toggle ${online ? "on" : ""}`} onClick={toggle}
             disabled={busy || Boolean(job)}
@@ -449,8 +449,8 @@ export default function RiderPage() {
                 <td>{new Date(h.completedAt).toLocaleString()}</td>
                 <td>{ghs(h.earningsPesewas)}</td><td>{ghs(h.codCollectedPesewas)}</td></tr>
             ))}</tbody></table>
-        </> : !isMock && <p className="hint">Today/week/per-job history not in backend
-          yet (totals-only endpoint) — flagged, not faked.</p>}
+        </> : !isMock && <p className="hint">Today, this week and per-job history are coming soon.
+          Your totals above are always up to date.</p>}
       </section>)}
       {(tab === "profile" || tab === "dashboard") && (
       <Onboarding profile={profile} noProfile={noProfile} vehicles={vehicles}

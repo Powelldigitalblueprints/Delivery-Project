@@ -358,6 +358,12 @@ export function createMockApi(): YenkoPaApi {
         refresh_expires_at: new Date(now + 30 * 86400e3).toISOString() };
       void phone;
     },
+    async logout() { await delay(50); },
+    async requestPasswordReset() { await delay();
+      return { message: `SAMPLE: enter OTP ${MOCK_OTP} (no SMS sent in mock mode).` }; },
+    async confirmPasswordReset(_phone, code) { await delay();
+      if (code !== MOCK_OTP) throw new ApiError(400, `SAMPLE: use OTP ${MOCK_OTP}.`);
+      return { message: "Password reset (sample). Please sign in again." }; },
     async me() { await delay(120); return { id: uuid(), phone_e164: "+233200000000", email: null, status: "ACTIVE",
       roles: ["admin"], permissions: ["riders.review", "deliveries.ops",
         "deliveries.audit", "claims.review", "claims.pay",

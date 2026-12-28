@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Navigate, useLocation } from "react-router-dom";
-import { api, getAccessToken } from "../api";
+import { api, ApiError, hasSession } from "../api";
 import { hasAdminAccess } from "../lib/workspace";
 
 type AccessState = "checking" | "allowed" | "denied" | "unavailable";
@@ -15,8 +15,7 @@ export default function AdminRoute({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let active = true;
-    const token = getAccessToken();
-    if (!token) {
+    if (!hasSession()) {
       setAccess("denied");
       return () => { active = false; };
     }
@@ -25,8 +24,11 @@ export default function AdminRoute({ children }: { children: ReactNode }) {
     api.me().then((user) => {
       if (!active) return;
       setAccess(hasAdminAccess(user.permissions ?? []) ? "allowed" : "denied");
-    }).catch(() => {
-      if (active) setAccess("unavailable");
+    }).catch((e) => {
+      if (!active) return;
+      // Session really ended (refresh already tried): sign in again.
+      setAccess(e instanceof ApiError && e.status === 401
+        ? "denied" : "unavailable");
     });
 
     return () => { active = false; };
