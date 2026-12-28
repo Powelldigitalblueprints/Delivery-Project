@@ -409,16 +409,21 @@ def deliver_one_push(
     stale_after_seconds: int = 300,
 ) -> bool:
     """Claim and send one queued push. True when a row was processed."""
-    current = now or datetime.now(UTC)
+    current = _aware(now) or datetime.now(UTC)
     # Expired rows (e.g. an offer nobody could receive in time) are
-    # closed, never sent late.
+    # closed, never sent late. synchronize_session="fetch": the
+    # default "evaluate" compares the WHERE clause in Python against
+    # identity-map rows, whose datetimes SQLite returns naive, and
+    # raises against the aware ``current``; "fetch" evaluates in the
+    # database and still keeps the session in sync.
     db.execute(
         update(PushOutbox)
         .where(
             PushOutbox.status == "PENDING",
             PushOutbox.expires_at <= current,
         )
-        .values(status="EXPIRED", updated_at=current)
+        .values(status="EXPIRED", updated_at=current),
+        execution_options={"synchronize_session": "fetch"},
     )
     db.commit()
 
@@ -498,7 +503,7 @@ def deliver_one_push(
             item.status = "PENDING"
             backoff = min(3600, 30 * (2 ** (item.attempts - 1)))
             item.available_at = current + timedelta(seconds=backoff)
-            if item.available_at >= _aware(item.expires_at):
+            if _aware(item.available_at) >= _aware(item.expires_at):
                 item.status = "EXPIRED"
         db.commit()
         return True
