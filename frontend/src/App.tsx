@@ -13,6 +13,7 @@ const TrackingPage = lazy(() => import("./pages/TrackingPage"));
 const SenderTrackingPage = lazy(() =>
   import("./pages/TrackingPage").then((m) => ({ default: m.SenderTrackingPage })));
 import OrdersPage from "./pages/OrdersPage";
+import PaymentReturnPage from "./pages/PaymentReturnPage";
 const AdminPage = lazy(() => import("./pages/AdminPage"));
 import RiderPage from "./pages/RiderPage";
 import MerchantPage from "./pages/MerchantPage";
@@ -100,6 +101,8 @@ export default function App() {
         <Route path="/book" element={
           <Suspense fallback={<main className="wrap"><p className="hint">Loading booking…</p></main>}>
             <BookPage /></Suspense>} />
+        <Route path="/book/payment-return" element={<PaymentReturnPage />} />
+        <Route path="/payment-return" element={<PaymentReturnPage />} />
         <Route path="/auth" element={<AuthPage />} />
         <Route path="/orders" element={<OrdersPage />} />
         <Route path="/orders/:orderId/track" element={
