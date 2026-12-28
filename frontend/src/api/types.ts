@@ -237,6 +237,10 @@ export interface YenkoPaApi extends AdminApi {
   confirmOrder(quoteId: string, idempotencyKey: string): Promise<CourierOrderResponse>;
   listOrders(): Promise<CourierOrderResponse[]>;
   reissueCodes(orderId: string): Promise<CodeReissueResponse>;
+  cancelOrder(orderId: string, reason?: string): Promise<{ order_id: string; reference: string; status: string; cancel_fee_pesewas: number; cancel_fee_state: string }>;
+  listMyClaims(orderId: string): Promise<ClaimResponse[]>;
+  fileClaim(orderId: string, payload: { claim_type: "DAMAGE" | "LOSS"; description: string; claimed_amount_pesewas: number; evidence_photo_keys: string[] }): Promise<ClaimResponse>;
+  uploadClaimEvidence(file: File): Promise<string>;
   getTracking(token: string): Promise<RecipientTrackingResponse>;
   getSenderTracking(orderId: string): Promise<SenderTrackingResponse>;
   setAvailability(isOnline: boolean): Promise<AvailabilityResponse>;

@@ -470,6 +470,33 @@ export function createMockApi(): YenkoPaApi {
         pin_sms_enqueued: true,
       };
     },
+    async cancelOrder(orderId) {
+      await delay(200);
+      const order = orders.find((o) => o.id === orderId) ?? orders[0];
+      if (order) order.status = "CANCELLED_BY_SENDER";
+      return { order_id: order?.id ?? orderId,
+        reference: order?.reference ?? "YKP-SAMPLE",
+        status: "CANCELLED_BY_SENDER", cancel_fee_pesewas: 0,
+        cancel_fee_state: "NONE" };
+    },
+    async listMyClaims() { await delay(80); return []; },
+    async fileClaim(orderId, payload) {
+      await delay(200);
+      return { id: uuid(), order_id: orderId, task_id: uuid(),
+        claimant_user_id: uuid(), claim_type: payload.claim_type,
+        status: "SUBMITTED", description: payload.description,
+        claimed_amount_pesewas: payload.claimed_amount_pesewas,
+        declared_value_pesewas: payload.claimed_amount_pesewas,
+        covered_amount_pesewas: 0, approved_amount_pesewas: null,
+        decision_reason: null, evidence_photo_keys: payload.evidence_photo_keys,
+        proof_of_value_key: null, window_anchor_at: new Date().toISOString(),
+        claim_deadline_at: new Date().toISOString(),
+        submitted_at: new Date().toISOString(), reviewed_at: null,
+        paid_at: null, payout_reference: null,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString() } as any;
+    },
+    async uploadClaimEvidence() { await delay(80); return "sample/claim-evidence"; },
     async getTracking(token): Promise<RecipientTrackingResponse> {
       await delay(250);
       if (!token || token === "expired")
