@@ -214,6 +214,17 @@ export function createLiveApi(baseUrl: string): YenkoPaApi {
     addBranch: (payload) => post("/merchants/me/branches", payload),
     reissueCodes: (orderId) =>
       post(`/courier/orders/${encodeURIComponent(orderId)}/reissue-codes`, {}),
+    cancelOrder: (orderId, reason) =>
+      post(`/courier/orders/${encodeURIComponent(orderId)}/cancel`,
+        { reason: reason ?? null }, { "Idempotency-Key": newIdempotencyKey() }),
+    listMyClaims: (orderId) =>
+      call(`/courier/orders/${encodeURIComponent(orderId)}/claims`),
+    fileClaim: (orderId, payload) =>
+      post(`/courier/orders/${encodeURIComponent(orderId)}/claims`, payload,
+        { "Idempotency-Key": newIdempotencyKey() }),
+    async uploadClaimEvidence(file) {
+      return uploadViaProxy(file, "CLAIM_EVIDENCE");
+    },
     getTracking: (token) => call(`/track/${encodeURIComponent(token)}`),
     getSenderTracking: (orderId) =>
       call(`/courier/orders/${encodeURIComponent(orderId)}/tracking`),

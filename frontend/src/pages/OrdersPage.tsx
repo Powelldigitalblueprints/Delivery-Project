@@ -23,6 +23,39 @@ export default function OrdersPage() {
   const [reissuing, setReissuing] = useState("");
   const [filter, setFilter] = useState<"all"|"active"|"pending"|"completed">("all");
   const [displayName, setDisplayName] = useState("");
+  const [cancelling, setCancelling] = useState("");
+  const [claimFor, setClaimFor] = useState("");
+  const [claimType, setClaimType] = useState<"DAMAGE"|"LOSS">("DAMAGE");
+  const [claimDesc, setClaimDesc] = useState("");
+  const [claimAmt, setClaimAmt] = useState("");
+  const [claimFile, setClaimFile] = useState<File | null>(null);
+  const [claimBusy, setClaimBusy] = useState(false);
+  const [notice, setNotice] = useState("");
+  const cancel = (ord: CourierOrderResponse) => {
+    if (!window.confirm(`Cancel delivery ${ord.reference}? A cancel fee may apply if a rider is already on the way.`)) return;
+    setCancelling(ord.id); setError("");
+    api.cancelOrder(ord.id)
+      .then((r) => { setNotice(`Cancelled ${r.reference}${r.cancel_fee_pesewas ? ` — cancel fee ${ghs(r.cancel_fee_pesewas)} (${r.cancel_fee_state})` : ""}.`);
+        setOrders((prev) => prev?.map((x) => x.id === ord.id ? { ...x, status: r.status } : x) ?? prev); })
+      .catch((e) => setError(e instanceof Error ? e.message : "Could not cancel."))
+      .finally(() => setCancelling(""));
+  };
+  const submitClaim = async (ord: CourierOrderResponse) => {
+    const amt = Math.round(parseFloat(claimAmt) * 100);
+    if (!claimFile || claimDesc.trim().length < 3 || !(amt > 0)) {
+      setError("Claim needs a photo, a description and an amount above GH₵0."); return;
+    }
+    setClaimBusy(true); setError("");
+    try {
+      const key = await api.uploadClaimEvidence(claimFile);
+      const claim = await api.fileClaim(ord.id, { claim_type: claimType,
+        description: claimDesc.trim(), claimed_amount_pesewas: amt,
+        evidence_photo_keys: [key] });
+      setNotice(`Claim submitted for ${ord.reference} — status ${claim.status}.`);
+      setClaimFor(""); setClaimDesc(""); setClaimAmt(""); setClaimFile(null);
+    } catch (e) { setError(e instanceof Error ? e.message : "Could not submit claim."); }
+    finally { setClaimBusy(false); }
+  };
   const reissue = (o: CourierOrderResponse) => {
     if (!window.confirm(`Reissue codes for ${o.reference}? The old pickup code and delivery PIN will stop working immediately.`)) return;
     setReissuing(o.id); setError("");
@@ -50,6 +83,7 @@ export default function OrdersPage() {
           <button key={f} className={`tabbtn ${filter===f?"active":""}`} onClick={()=>setFilter(f)}>{f}</button>)}
         <Link className="btn" to="/book">Send a Package</Link></div>}
       {needsName && !saved && <div className="card"><strong>Add your name</strong><p className="hint">Shown in the header instead of your phone number.</p><input value={name} onChange={(e) => setName(e.target.value)} placeholder="Full name" autoComplete="name" /> <button className="btn" disabled={name.trim().length < 2} onClick={() => api.updateProfileName(name).then(() => { setSaved(true); window.location.reload(); }).catch((e) => setError(e instanceof Error ? e.message : "Could not save name."))}>Save name</button></div>}
+      {notice && <div className="card" role="status">{notice}</div>}
       {error && <div className="warn" role="alert">{error} <Link to="/auth">Sign in</Link></div>}
       {!orders && !error && <Skeleton lines={4}/>}
       {orders?.length === 0 && <EmptyState title="No deliveries yet" action={<Link className="btn" to="/book">Book your first delivery</Link>}>Send your first package and track it here.</EmptyState>}
@@ -85,7 +119,36 @@ export default function OrdersPage() {
             <p><Link className="btn" to={`/orders/${o.id}/track`}>Track live</Link>{" "}
               <button className="btn ghost" disabled={reissuing === o.id}
                 onClick={() => reissue(o)}>
-                {reissuing === o.id ? "Reissuing…" : "Lost codes? Reissue"}</button></p>)}
+                {reissuing === o.id ? "Reissuing…" : "Lost codes? Reissue"}</button>{" "}
+              <button className="btn ghost" disabled={cancelling === o.id}
+                onClick={() => cancel(o)}>
+                {cancelling === o.id ? "Cancelling…" : "Cancel delivery"}</button></p>)}
+          {["DELIVERED", "RETURNED"].includes(o.status) && claimFor !== o.id && (
+            <p><button className="btn ghost" onClick={() => setClaimFor(o.id)}>
+              Parcel damaged or lost? File a claim</button></p>)}
+          {claimFor === o.id && (
+            <div className="card">
+              <strong>File a claim — {o.reference}</strong>
+              <p className="hint">Photo evidence is required. Claims are
+                reviewed against the declared value and cover on this order.</p>
+              <label>Claim type{" "}
+                <select value={claimType} onChange={(e) => setClaimType(e.target.value as "DAMAGE"|"LOSS")}>
+                  <option value="DAMAGE">Damage</option>
+                  <option value="LOSS">Loss</option>
+                </select></label>
+              <label>What happened?
+                <textarea value={claimDesc} onChange={(e) => setClaimDesc(e.target.value)} rows={3} /></label>
+              <label>Claimed amount (GH₵)
+                <input inputMode="decimal" value={claimAmt}
+                  onChange={(e) => setClaimAmt(e.target.value)} placeholder="e.g. 120" /></label>
+              <label>Evidence photo
+                <input type="file" accept="image/*"
+                  onChange={(e) => setClaimFile(e.target.files?.[0] ?? null)} /></label>
+              <p><button className="btn" disabled={claimBusy}
+                onClick={() => submitClaim(o)}>
+                {claimBusy ? "Submitting…" : "Submit claim"}</button>{" "}
+                <button className="btn ghost" onClick={() => setClaimFor("")}>Close</button></p>
+            </div>)}
         </article>
       ))}
     </main>
