@@ -184,10 +184,13 @@ describe("route gating + return path (P1)", () => {
   });
   it("rider and merchant are gated; guest tracking is public", () => {
     const app = src("../App.tsx");
+    // P3: both pages are lazy chunks behind Suspense, still gated.
     expect(app).toContain(
-      '<Route path="/merchant" element={<RequireAuth><MerchantPage /></RequireAuth>} />');
+      '<Route path="/merchant" element={<RequireAuth><Suspense');
+    expect(app).toContain("<MerchantPage /></Suspense></RequireAuth>} />");
     expect(app).toContain(
-      '<Route path="/rider" element={<RequireAuth><RiderPage /></RequireAuth>} />');
+      '<Route path="/rider" element={<RequireAuth><Suspense');
+    expect(app).toContain("<RiderPage /></Suspense></RequireAuth>} />");
     expect(app).toContain('<Route path="/track" element={<TrackEntryPage />} />');
     expect(app).toContain('path="/track/:token"');
     // Homepage Track goes to the guest entry, not signed-in orders.
