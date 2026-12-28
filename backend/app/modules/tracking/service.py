@@ -105,9 +105,16 @@ def hash_token(token: str) -> str:
 
 
 def tracking_url(config: TrackingConfig, token: str) -> str | None:
+    """Public recipient link for SMS / sender UI.
+
+    This is the FRONTEND route ``/t/{token}`` (frontend/src/App.tsx),
+    not the API polling route ``GET /api/v1/track/{token}`` the page
+    itself calls. Building ``/track/{token}`` here sent recipients to
+    a frontend path that does not exist.
+    """
     if not config.share_base_url:
         return None
-    return f"{config.share_base_url.rstrip('/')}/track/{token}"
+    return f"{config.share_base_url.rstrip('/')}/t/{token}"
 
 
 def _load_context(db: Session, task: DeliveryTask) -> TrackingContext:
