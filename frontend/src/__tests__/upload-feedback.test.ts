@@ -40,9 +40,12 @@ describe("server-side upload proxy", () => {
     expect((calls[0].init?.headers as any)["Content-Type"]).toBeUndefined();
   });
   it("surfaces clear server storage error code", async()=>{
-    stub(async()=>({ok:false,status:502,json:async()=>({detail:{code:"STORAGE_UPLOAD_REJECTED",detail:"Storage rejected the upload."}})}));
+    stub(async()=>({ok:false,status:502,json:async()=>({detail:{code:"STORAGE_UPLOAD_REJECTED",detail:"Storage rejected the upload.",provider_code:"AccessDenied",provider_message:"Access Denied.",provider_status:403}})}));
     const api=createLiveApi("https://api.example/api/v1");
     await expect(api.uploadProofPhoto(new File(["x"],"door.jpg",{type:"image/jpeg"})))
-      .rejects.toMatchObject({status:502,code:"STORAGE_UPLOAD_REJECTED"});
+      .rejects.toMatchObject({status:502,code:"STORAGE_UPLOAD_REJECTED",
+        providerCode:"AccessDenied",providerMessage:"Access Denied.",
+        providerStatus:403,
+        message:"Storage rejected the upload. (provider_code: AccessDenied — Access Denied., HTTP 403)"});
   });
 });

@@ -351,7 +351,7 @@ class S3CompatibleStorage:
                 ContentType=normalised, ContentLength=len(body))
         except Exception as exc:
             code, message, status = _provider_error(exc)
-            logger.warning(
+            logger.error(
                 "Storage upload rejected bucket=%s provider_code=%s "
                 "status=%s message=%s",
                 self._bucket, code, status, message)

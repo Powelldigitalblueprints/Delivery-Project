@@ -458,3 +458,24 @@ def test_upload_rejected_carries_provider_code(caplog) -> None:
     assert caught.value.provider_code == "AccessDenied"
     assert "provider_code=AccessDenied" in caplog.text
     assert SECRET not in caplog.text
+
+
+def test_configure_logging_emits_provider_code(capsys) -> None:
+    """Pre-existing root handler / LOG_LEVEL=ERROR must not swallow
+    the storage provider_code line (Render logs showed nothing)."""
+    import logging as _logging
+
+    from app.core.logging import configure_logging
+    root = _logging.getLogger()
+    old_handlers, old_level = root.handlers[:], root.level
+    app_logger = _logging.getLogger("app")
+    old_app_level = app_logger.level
+    try:
+        root.handlers = [_logging.NullHandler()]  # host installed first
+        configure_logging("ERROR")
+        _logging.getLogger("app.modules.storage").warning(
+            "Storage upload rejected provider_code=%s", "AccessDenied")
+        assert "provider_code=AccessDenied" in capsys.readouterr().err
+    finally:
+        root.handlers, root.level = old_handlers, old_level
+        app_logger.setLevel(old_app_level)
