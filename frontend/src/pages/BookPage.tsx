@@ -10,7 +10,7 @@ import AddressSearch from "../components/AddressSearch";
 import SavedPlaces from "../components/SavedPlaces";
 import type { AddressSuggestion, SavedPlace } from "../lib/places";
 import type { PinId } from "../components/map/MapView";
-import type { LatLng } from "../lib/geo";
+import { distanceSourceLabel, isRoutedSource, OSRM_ATTRIBUTION, type LatLng } from "../lib/geo";
 
 const STEPS = ["Delivery details", "Quote & pay"];
 const initial: BookingDraft = {
@@ -382,22 +382,33 @@ export default function BookPage() {
             <option value="RECIPIENT">Recipient (at the door)</option>
             <option value="SENDER">Sender (prepaid separately)</option></select></>}
         <table aria-label="Price breakdown"><tbody>
-          <tr><td>Pickup → dropoff distance (est.)</td><td>{(estimate.distanceM / 1000).toFixed(1)} km</td></tr>
-          <tr><td>Delivery fee</td><td>{ghs(estimate.deliveryFeePesewas)}</td></tr>
+          {quote ? <>
+          <tr><td>Pickup → dropoff distance ({distanceSourceLabel(quote.distance_source)})</td><td>{(quote.distance_m / 1000).toFixed(1)} km</td></tr>
+          <tr><td>Delivery fee (quote locked)</td><td>{ghs(quote.delivery_fee_pesewas)}</td></tr>
           <tr><td>Rider → pickup</td><td>Known after rider assigned</td></tr>
-          <tr><td>ETA</td><td>{estimate.etaMinMinutes}–{estimate.etaMaxMinutes} min</td></tr>
+          <tr><td>ETA</td><td>{quote.eta_minutes != null
+            ? `${quote.eta_minutes} min by road route`
+            : "Unavailable — straight-line distance estimate"}</td></tr>
+          </> : <>
+          <tr><td>Pickup → dropoff distance (straight-line estimate)</td><td>{(estimate.distanceM / 1000).toFixed(1)} km</td></tr>
+          <tr><td>Delivery fee (estimate — exact quote below)</td><td>{ghs(estimate.deliveryFeePesewas)}</td></tr>
+          <tr><td>Rider → pickup</td><td>Known after rider assigned</td></tr>
+          <tr><td>ETA (straight-line estimate)</td><td>{estimate.etaMinMinutes}–{estimate.etaMaxMinutes} min</td></tr>
+          </>}
           {estimate.codFeePesewas > 0 && <tr><td>Cash COD fee</td><td>{ghs(estimate.codFeePesewas)}</td></tr>}
           {estimate.codMomoSenderFeePesewas > 0 &&
             <tr><td>COD MoMo fee 3.5% (sender bears)</td><td>{ghs(estimate.codMomoSenderFeePesewas)}</td></tr>}
           {estimate.protectionFeePesewas > 0 &&
             <tr><td>Protection (cover to {ghs(estimate.coverCapPesewas)})</td><td>{ghs(estimate.protectionFeePesewas)}</td></tr>}
-          <tr className="total"><td>Collect at the door</td><td>{ghs(estimate.totalCollectablePesewas)}</td></tr>
+          <tr className="total"><td>Collect at the door</td><td>{ghs(quote ? quote.total_collectable_pesewas : estimate.totalCollectablePesewas)}</td></tr>
         </tbody></table>
         <p className="hint">Before you confirm: included cover up to GH₵250 (more with protection).
           Cancel after rider is en route: GH₵8. Waiting: first 5 min free, then GH₵0.40/min (cap GH₵8).
           Return fare uses the same formula, capped at the original fee. No surge.</p>
         {quote && <div className="ok">Quote locked until {new Date(quote.expires_at).toLocaleTimeString()} —
-          fee {ghs(quote.delivery_fee_pesewas)}, collect {ghs(quote.total_collectable_pesewas)}.</div>}
+          fee {ghs(quote.delivery_fee_pesewas)}, collect {ghs(quote.total_collectable_pesewas)}.
+          Distance: {distanceSourceLabel(quote.distance_source)}.
+          {isRoutedSource(quote.distance_source) && <> {OSRM_ATTRIBUTION}.</>}</div>}
         {fatalBox}
         <div className="row"><button className="btn ghost" onClick={() => setStep(0)}>Back to details</button>
           {!quote
