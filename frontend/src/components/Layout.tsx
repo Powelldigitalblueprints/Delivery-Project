@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
-import { api, API_MODE, ApiError, getAccessToken, setAccessToken } from "../api";
+import { api, API_MODE, ApiError, clearSession, hasSession } from "../api";
 import { AUTH_CHANGED_EVENT, formatAccountLabel, isSessionExpired } from "../lib/auth";
 import { bottomNav, visibleWorkspaces, workspaceForPath, WORKSPACE_HOME, WORKSPACE_LABEL, type Workspace } from "../lib/workspace";
 import { Icon } from "./ui";
@@ -14,23 +14,25 @@ export default function Layout() {
   const nav = useNavigate();
   const location = useLocation();
   const [auth, setAuth] = useState<AuthState>(() =>
-    getAccessToken() ? { kind: "checking" } : { kind: "signed-out" });
+    hasSession() ? { kind: "checking" } : { kind: "signed-out" });
 
   const refresh = useCallback(async () => {
-    const tokenAtStart = getAccessToken();
-    if (!tokenAtStart) { setAuth({ kind: "signed-out" }); return; }
+    if (!hasSession()) { setAuth({ kind: "signed-out" }); return; }
     setAuth((prev) => prev.kind === "signed-in" ? prev : { kind: "checking" });
     try {
+      // me() renews an expired access token from the refresh token
+      // inside the API client, so a rotated token mid-flight is fine.
       const me = await api.me();
-      if (getAccessToken() !== tokenAtStart) return;
+      if (!hasSession()) return; // signed out while checking
       setAuth({ kind: "signed-in", label: formatAccountLabel(me.phone_e164, me.display_name), workspaces: visibleWorkspaces(me.roles ?? [], me.permissions ?? []) });
     } catch (e) {
-      if (getAccessToken() !== tokenAtStart) return;
       if (e instanceof ApiError && isSessionExpired(e.status)) {
-        setAccessToken(null);
+        clearSession();
         setAuth({ kind: "signed-out" });
-      } else {
+      } else if (hasSession()) {
         setAuth({ kind: "signed-in", label: "Account", workspaces: ["customer"] });
+      } else {
+        setAuth({ kind: "signed-out" });
       }
     }
   }, []);
@@ -46,8 +48,9 @@ export default function Layout() {
     };
   }, [refresh]);
 
-  function signOut() {
-    setAccessToken(null);
+  async function signOut() {
+    // Revokes the server session too; local tokens clear either way.
+    try { await api.logout(); } catch { clearSession(); }
     setAuth({ kind: "signed-out" });
     nav("/auth");
   }
@@ -69,7 +72,7 @@ export default function Layout() {
                 <NavLink to="/orders" aria-label="Your account">
                   {auth.kind === "checking" ? "Account" : auth.label}
                 </NavLink>
-                <button type="button" className="nav-signout" onClick={signOut}>
+                <button type="button" className="nav-signout" onClick={() => void signOut()}>
                   Sign out
                 </button>
               </>}
