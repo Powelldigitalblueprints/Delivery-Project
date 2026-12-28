@@ -1,21 +1,25 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { api, ApiError, type CourierOrderResponse } from "../api";
+import { api, ApiError, type CourierOrderResponse,
+  type MerchantBulkQuoteResponse, type MerchantInvoicesResponse,
+  type MerchantSettlementsResponse } from "../api";
 import { ghs } from "../lib/pricing";
 import {
-  applicationError, branchError, filterMerchantOrders, merchantStatusNext,
-  merchantSummary, merchantTab,
-  type MerchantApplication, type MerchantBranch, type MerchantProfile,
+  applicationError, branchError, branchPickup, filterMerchantOrders,
+  merchantStatusNext, merchantSummary, merchantTab, parseBulkLines,
+  type BulkLineError, type MerchantApplication, type MerchantBranch,
+  type MerchantProfile,
 } from "../lib/merchant";
 import { EmptyState, ErrorState, KpiCard, Skeleton, StatusBadge } from "../components/ui";
 
 const TABS = [["overview", "Overview"], ["deliveries", "Deliveries"],
+  ["settlements", "Settlements"], ["bulk", "Bulk quotes"],
   ["branches", "Branches"], ["profile", "Profile"]] as const;
 const err = (e: unknown, fallback: string) => e instanceof Error ? e.message : fallback;
 
-/** Phase 5 merchant workspace — existing backend only (profile/branches,
- *  own courier orders, single booking). Bulk/settlements/invoices have no
- *  backend yet and are shown as coming soon, never faked or advertised. */
+/** Merchant workspace — profile/branches, own courier orders, COD
+ *  settlements, derived per-order fee rows ("invoices"), and bulk quotes
+ *  for approved merchants (quotes only; booking stays one at a time). */
 export default function MerchantPage() {
   const [params, setParams] = useSearchParams();
   const tab = merchantTab(params.get("tab"));
@@ -32,13 +36,26 @@ export default function MerchantPage() {
   });
   const [branch, setBranch] = useState({ name: "", address_line_1: "", area: "", city: "Accra", contact_phone: "", opening_hours_note: "" });
   const [edit, setEdit] = useState({ display_name: "", contact_email: "", contact_phone: "", description: "" });
+  const [settlements, setSettlements] = useState<MerchantSettlementsResponse | null>(null);
+  const [invoices, setInvoices] = useState<MerchantInvoicesResponse | null>(null);
+  const [moneyError, setMoneyError] = useState("");
+  const [bulkText, setBulkText] = useState("");
+  const [attested, setAttested] = useState(false);
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkLocalErrors, setBulkLocalErrors] = useState<BulkLineError[]>([]);
+  const [bulkResult, setBulkResult] = useState<
+    { lines: number[]; response: MerchantBulkQuoteResponse } | null>(null);
 
   const load = useCallback(() => {
-    setError("");
+    setError(""); setMoneyError("");
     api.getMerchant()
       .then((m) => { setProfile(m); setEdit({ display_name: m.display_name,
         contact_email: m.contact_email ?? "", contact_phone: m.contact_phone_e164,
         description: m.description ?? "" });
+        api.getMerchantSettlements().then(setSettlements)
+          .catch((e) => setMoneyError(err(e, "Could not load settlements.")));
+        api.getMerchantInvoices().then(setInvoices)
+          .catch((e) => setMoneyError(err(e, "Could not load invoices.")));
         return api.listBranches().then(setBranches).catch(() => setBranches([])); })
       .catch((e) => { if (e instanceof ApiError && e.status === 404) setProfile(null);
         else { setProfile(null); setError(err(e, "Could not load merchant profile.")); } });
@@ -75,6 +92,24 @@ export default function MerchantPage() {
       .then((m) => { setProfile(m); setNotice("Merchant profile updated."); })
       .catch((e) => setError(err(e, "Could not update profile.")))
       .finally(() => setBusy(false));
+  };
+
+  const submitBulk = () => {
+    if (!profile) return;
+    const pickup = branchPickup(branches[0]);
+    if (!pickup) { setError("Add a branch in a pilot area first — bulk quotes price from your first branch."); return; }
+    if (!attested) { setError("Please attest that none of these parcels contain prohibited items."); return; }
+    const parsed = parseBulkLines(bulkText, {
+      senderName: profile.display_name, senderPhone: profile.contact_phone_e164,
+      pickup, attested });
+    setBulkLocalErrors(parsed.errors);
+    setBulkResult(null);
+    if (parsed.payloads.length === 0) return;
+    setBulkBusy(true); setError("");
+    api.createBulkQuotes(parsed.payloads)
+      .then((response) => setBulkResult({ lines: parsed.lines, response }))
+      .catch((e) => setError(err(e, "Could not price those lines.")))
+      .finally(() => setBulkBusy(false));
   };
 
   if (profile === undefined) return <main className="wrap"><h1>Merchant workspace</h1><Skeleton lines={5} /></main>;
@@ -137,11 +172,19 @@ export default function MerchantPage() {
             <KpiCard label="Delivery fees booked" value={ghs(summary.deliveryFeesPesewas)}
               hint="Across your own orders" />
           </div>}
-          <EmptyState title="Bulk deliveries, COD settlements & invoices — coming soon">
-            Spreadsheet upload, batch booking, settlement reports and invoices are not
-            available yet. We will only switch them on when they work end to end —
-            today, book deliveries one at a time and track each live.
-          </EmptyState>
+          <section className="card" aria-label="Settlements and bulk quotes">
+            <h2>COD settlements, fee rows & bulk quotes</h2>
+            <p>See goods cash collected, remitted and still outstanding for your
+              COD orders, plus a per-order fee breakdown derived from each order
+              (not a tax invoice). Approved merchants can also price up to 20
+              deliveries at once — quotes only, booking is still one at a time.</p>
+            <p>
+              <button className="btn" onClick={() => setParams({ tab: "settlements" })}>
+                View settlements</button>{" "}
+              <button className="btn ghost" onClick={() => setParams({ tab: "bulk" })}>
+                Price bulk quotes</button>
+            </p>
+          </section>
         </>}
 
         {tab === "deliveries" && <>
@@ -175,6 +218,126 @@ export default function MerchantPage() {
                 <p><Link className="btn" to={`/orders/${o.id}/track`}>Track live</Link></p>}
             </article>))}
         </>}
+
+
+        {tab === "settlements" && <>
+          {moneyError && <ErrorState message={moneyError} onRetry={load} />}
+          {!settlements && !moneyError && <Skeleton lines={4} />}
+          {settlements && <>
+            <div className="grid three dashboard-kpis">
+              <KpiCard label="Outstanding to you"
+                value={ghs(settlements.totals.outstanding_pesewas)}
+                hint="Goods cash collected, not yet remitted" />
+              <KpiCard label="Collected (goods)"
+                value={ghs(settlements.totals.collected_goods_pesewas)}
+                hint={`of ${ghs(settlements.totals.expected_goods_pesewas)} expected`} />
+              <KpiCard label="Remitted"
+                value={ghs(settlements.totals.remitted_pesewas)}
+                hint={`across ${settlements.totals.count} COD collection(s)`} />
+            </div>
+            {settlements.items.length === 0 &&
+              <EmptyState title="No COD collections yet">
+                When a rider collects cash or MoMo for one of your orders, the
+                settlement row appears here with what is still outstanding.
+              </EmptyState>}
+            {settlements.items.map((row) => (
+              <article className="card" key={row.order_id}>
+                <div className="row" style={{ justifyContent: "space-between" }}>
+                  <strong>{row.reference}</strong><StatusBadge status={row.status} /></div>
+                <table><tbody>
+                  <tr><td>Method</td><td>{row.method}</td></tr>
+                  <tr><td>Expected (goods / total)</td>
+                    <td>{ghs(row.expected_goods_pesewas)} / {ghs(row.expected_total_pesewas)}</td></tr>
+                  <tr><td>Collected (goods / total)</td>
+                    <td>{ghs(row.collected_goods_pesewas)} / {ghs(row.collected_total_pesewas)}</td></tr>
+                  <tr><td>Remitted</td><td>{ghs(row.remitted_pesewas)}</td></tr>
+                  <tr><td>Outstanding</td><td>{ghs(row.outstanding_pesewas)}</td></tr>
+                  <tr><td>Collected at</td>
+                    <td>{new Date(row.collected_at).toLocaleString()}</td></tr>
+                  {row.remit_due_at && <tr><td>Remit due</td>
+                    <td>{new Date(row.remit_due_at).toLocaleString()}</td></tr>}
+                </tbody></table>
+              </article>))}
+          </>}
+          <section className="card" aria-label="Derived invoice rows">
+            <h2>Fees by order (derived)</h2>
+            <p className="hint">Derived from each order's own fee fields and
+              identified by its order reference — these are not issued tax
+              invoices and carry no invoice number.</p>
+            {!invoices && !moneyError && <Skeleton lines={3} />}
+            {invoices && invoices.items.length === 0 &&
+              <EmptyState title="No orders yet">Fee rows appear once you book a delivery.</EmptyState>}
+            {invoices && invoices.items.length > 0 && <table><tbody>
+              <tr><th>Reference</th><th>Payment</th><th>Delivery</th>
+                <th>Protection</th><th>COD fee</th><th>Total fees</th><th>Booked</th></tr>
+              {invoices.items.map((row) => (
+                <tr key={row.order_id}>
+                  <td>{row.reference}<br /><span className="hint">{row.status}</span></td>
+                  <td>{row.payment_method.replaceAll("_", " ")}<br />
+                    <span className="hint">{row.payment_state}</span></td>
+                  <td>{ghs(row.delivery_fee_pesewas)}</td>
+                  <td>{ghs(row.protection_fee_pesewas)}</td>
+                  <td>{ghs(row.cod_fee_pesewas)}</td>
+                  <td>{ghs(row.total_fees_pesewas)}</td>
+                  <td>{new Date(row.created_at).toLocaleDateString()}</td>
+                </tr>))}
+              <tr className="total"><td>Totals ({invoices.totals.count} orders)</td><td />
+                <td>{ghs(invoices.totals.delivery_fee_pesewas)}</td>
+                <td>{ghs(invoices.totals.protection_fee_pesewas)}</td>
+                <td>{ghs(invoices.totals.cod_fee_pesewas)}</td>
+                <td>{ghs(invoices.totals.total_fees_pesewas)}</td><td /></tr>
+            </tbody></table>}
+          </section>
+        </>}
+
+        {tab === "bulk" && <section className="card" aria-label="Bulk quotes">
+          <h2>Bulk quotes</h2>
+          <p>Price up to 20 COD deliveries at once from your first branch
+            {branches[0] ? ` (${branches[0].name}, ${branches[0].area})` : ""}.
+            This returns quotes only — nothing is booked or dispatched, and
+            each quote expires like a normal quote. Dropoff fees use the
+            preset pin for the named area, so confirm the exact address when
+            you book.</p>
+          {profile.status !== "APPROVED" &&
+            <p className="warn">Bulk quotes are for approved merchants.
+              Your account is {profile.status} — you can still book single deliveries.</p>}
+          <p className="hint">One delivery per line:<br />
+            <code>recipient name, dropoff area, dropoff address, phone, COD amount GH₵</code><br />
+            Example: <code>Kojo Boateng, Labadi, 4 Beach Road, 0207654321, 150</code></p>
+          <label>Quote lines
+            <textarea value={bulkText} rows={8} style={{ width: "100%" }}
+              placeholder={"Kojo Boateng, Labadi, 4 Beach Road, 0207654321, 150"}
+              onChange={(e) => setBulkText(e.target.value)} /></label>
+          <label className="row">
+            <input type="checkbox" checked={attested}
+              onChange={(e) => setAttested(e.target.checked)} />
+            I attest none of these parcels contain prohibited items
+            (letters, alcohol, medication, dangerous or illegal goods).
+          </label>
+          <p><button className="btn" disabled={bulkBusy || profile.status !== "APPROVED"}
+            onClick={submitBulk}>
+            {bulkBusy ? "Pricing…" : "Get bulk quotes"}</button></p>
+          {bulkLocalErrors.length > 0 && <div className="warn" role="alert">
+            {bulkLocalErrors.map((e) => (
+              <p key={`${e.line}-${e.message}`}>Line {e.line}: {e.message}</p>))}
+          </div>}
+          {bulkResult && <>
+            <p role="status">{bulkResult.response.quoted_count} quoted,{" "}
+              {bulkResult.response.failed_count} failed.</p>
+            {bulkResult.response.items.map((item) => (
+              <article className="card" key={item.index}>
+                <strong>Line {bulkResult.lines[item.index] ?? item.index + 1}</strong>
+                {item.ok && item.quote ? <table><tbody>
+                  <tr><td>Delivery fee</td><td>{ghs(item.quote.delivery_fee_pesewas)}</td></tr>
+                  <tr><td>COD fee</td><td>{ghs(item.quote.cod_fee_pesewas)}</td></tr>
+                  <tr><td>Collect at door</td><td>{ghs(item.quote.total_collectable_pesewas)}</td></tr>
+                  <tr><td>Quote expires</td>
+                    <td>{new Date(item.quote.expires_at).toLocaleTimeString()}</td></tr>
+                </tbody></table>
+                : <p className="warn">{item.error_detail ?? "Could not price this line."}</p>}
+              </article>))}
+          </>}
+        </section>}
 
         {tab === "branches" && <>
           {branches.length === 0 && <EmptyState title="No branches on file">

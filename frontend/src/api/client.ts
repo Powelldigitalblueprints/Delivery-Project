@@ -212,6 +212,9 @@ export function createLiveApi(baseUrl: string): YenkoPaApi {
     updateMerchant: (payload) => call("/merchants/me", { method: "PATCH", body: JSON.stringify(payload) }),
     listBranches: () => call("/merchants/me/branches"),
     addBranch: (payload) => post("/merchants/me/branches", payload),
+    getMerchantSettlements: () => call("/merchants/me/settlements"),
+    getMerchantInvoices: () => call("/merchants/me/invoices"),
+    createBulkQuotes: (items) => post("/merchants/me/bulk-quotes", { items }),
     reissueCodes: (orderId) =>
       post(`/courier/orders/${encodeURIComponent(orderId)}/reissue-codes`, {}),
     getTracking: (token) => call(`/track/${encodeURIComponent(token)}`),

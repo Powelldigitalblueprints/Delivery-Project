@@ -219,6 +219,44 @@ export interface EarningsHistoryEntry {
   earningsPesewas: number; codCollectedPesewas: number;
 }
 
+
+/* ---- Merchant settlements / derived invoices / bulk quotes ---- */
+export interface MerchantSettlementRow {
+  order_id: string; reference: string; method: string; status: string;
+  expected_goods_pesewas: number; expected_total_pesewas: number;
+  collected_goods_pesewas: number; collected_total_pesewas: number;
+  remitted_pesewas: number; outstanding_pesewas: number;
+  collected_at: string; remit_due_at: string | null;
+}
+export interface MerchantSettlementsResponse {
+  currency: string; items: MerchantSettlementRow[];
+  totals: { count: number; expected_goods_pesewas: number;
+    expected_total_pesewas: number; collected_goods_pesewas: number;
+    collected_total_pesewas: number; remitted_pesewas: number;
+    outstanding_pesewas: number };
+}
+export interface MerchantInvoiceRow {
+  order_id: string; reference: string; status: string;
+  payment_method: string; payment_state: string;
+  delivery_fee_pesewas: number; protection_fee_pesewas: number;
+  cod_fee_pesewas: number; total_fees_pesewas: number; created_at: string;
+}
+export interface MerchantInvoicesResponse {
+  currency: string;
+  /** Rows are derived from order records, not issued tax invoices. */
+  derived: boolean; items: MerchantInvoiceRow[];
+  totals: { count: number; delivery_fee_pesewas: number;
+    protection_fee_pesewas: number; cod_fee_pesewas: number;
+    total_fees_pesewas: number };
+}
+export interface MerchantBulkQuoteItemResult {
+  index: number; ok: boolean; quote: CourierQuoteResponse | null;
+  error_code: string | null; error_detail: string | null;
+}
+export interface MerchantBulkQuoteResponse {
+  items: MerchantBulkQuoteItemResult[]; quoted_count: number; failed_count: number;
+}
+
 /** The surface every page uses. Mock and live implementations both satisfy it. */
 export interface YenkoPaApi extends AdminApi {
   readonly mode: "mock" | "live";
@@ -283,12 +321,15 @@ export interface YenkoPaApi extends AdminApi {
   getPaymentConfig(): Promise<PaymentConfigResponse>;
   createPrepaidIntent(orderId: string): Promise<PaymentIntentResponse>;
   codMomoCheckout(taskId: string): Promise<CodMomoCheckoutResponse>;
-  /* Phase 5 merchant — existing backend only; bulk/settlements/invoices absent. */
+  /* Merchant workspace: profile/branches, settlements, derived invoices, bulk quotes. */
   getMerchant(): Promise<MerchantProfile>;
   applyAsMerchant(payload: MerchantApplication): Promise<MerchantProfile>;
   updateMerchant(payload: MerchantUpdate): Promise<MerchantProfile>;
   listBranches(): Promise<MerchantBranch[]>;
   addBranch(payload: BranchCreate): Promise<MerchantBranch>;
+  getMerchantSettlements(): Promise<MerchantSettlementsResponse>;
+  getMerchantInvoices(): Promise<MerchantInvoicesResponse>;
+  createBulkQuotes(items: CourierQuoteCreate[]): Promise<MerchantBulkQuoteResponse>;
 }
 
 /* ---- F4 admin contracts (slice 8 + money/claims, verified 2026-12-24) ---- */
