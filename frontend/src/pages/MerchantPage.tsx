@@ -153,7 +153,7 @@ export default function MerchantPage() {
           {profile.rejection_reason && <p className="warn">Reason: {profile.rejection_reason}</p>}
           <p><Link className="btn" to="/book">Send a delivery</Link></p>
         </div>
-        <nav className="row filter-row" aria-label="Merchant sections">
+        <nav className="row filter-row tabbar" aria-label="Merchant sections">
           {TABS.map(([id, label]) => (
             <button key={id} className={`tabbtn ${tab === id ? "active" : ""}`}
               aria-current={tab === id ? "page" : undefined}
