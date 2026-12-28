@@ -1,5 +1,4 @@
 import { Suspense, lazy, useEffect, useRef, useState } from "react";
-import { formatRatingAggregate } from "../lib/rating";
 import { useParams } from "react-router-dom";
 import {
   api, API_BASE_URL, API_MODE, type RecipientTrackingResponse,
@@ -9,6 +8,7 @@ import {
 } from "../lib/geo";
 import { openTrackingSocket, trackingSocketUrl } from "../lib/trackingSocket";
 import { TRACKING_STAGES, trackingStageIndex } from "../lib/customer";
+import RiderCard from "../components/RiderCard";
 import { Skeleton, Timeline } from "../components/ui";
 import { Link } from "react-router-dom";
 
@@ -35,10 +35,12 @@ const LABEL: Record<string, string> = {
   EXPIRED_NO_RIDER: "No rider was available",
 };
 
-function TrackingScreen({ load, shareToken, audience }: {
+function TrackingScreen({ load, shareToken, audience, orderId }: {
   load: () => Promise<RecipientTrackingResponse>;
   shareToken?: string;
   audience: "recipient" | "sender";
+  /** Sender only: enables the logged rider-call reveal (D7). */
+  orderId?: string;
 }) {
   const [data, setData] = useState<RecipientTrackingResponse | null>(null);
   const [error, setError] = useState("");
@@ -171,19 +173,14 @@ function TrackingScreen({ load, shareToken, audience }: {
         </div>
       </section>
 
-      {data.rider && <section className="card rider-card"><div className="rider-avatar" aria-hidden="true">{data.rider.first_name.slice(0,1).toUpperCase()}</div>
-        <div><h3>Your rider</h3>
-        <p><strong>{data.rider.first_name}</strong>
-          {data.rider.vehicle_colour && <> · {data.rider.vehicle_colour}</>}
-          {data.rider.vehicle_type && <> {data.rider.vehicle_type}</>}</p>
-        {data.rider.vehicle_registration && <p className="plate">{data.rider.vehicle_registration}</p>}
-        {formatRatingAggregate(data.rider.rating_average, data.rider.rating_count) &&
-          <p className="hint">Rider rating {formatRatingAggregate(data.rider.rating_average, data.rider.rating_count)}</p>}
-        {data.position && <p className="hint">
-          Last location update {formatAge(age)}
-          {stale && " (signal delayed — rider may still be moving)"}.</p>}
-        <p className="hint">For safety, contact details are shared only as authorised for this delivery.</p></div>
-      </section>}
+      {data.rider && (
+        <RiderCard rider={data.rider} audience={audience}
+          status={data.status} orderId={orderId ?? null}
+          locationHint={data.position
+            ? `Last location update ${formatAge(age)}` +
+              (stale ? " (signal delayed — rider may still be moving)." : ".")
+            : null} />
+      )}
       <section className="card"><h3>Share & support</h3>
         <div className="row">
           <button className="btn ghost" onClick={() => {
@@ -221,7 +218,7 @@ export default function TrackingPage() {
 export function SenderTrackingPage() {
   const { orderId = "" } = useParams();
   return (
-    <TrackingScreen key={orderId} audience="sender"
+    <TrackingScreen key={orderId} audience="sender" orderId={orderId}
       load={() => api.getSenderTracking(orderId)} />
   );
 }

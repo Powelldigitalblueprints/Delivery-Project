@@ -43,10 +43,13 @@ from app.modules.dispatch.models import RiderAvailability
 from app.modules.identity.models import User
 from app.modules.identity.notifications import enqueue_sms
 from app.modules.jobs.comms import rider_rating_aggregate
-from app.modules.riders.models import RiderProfile, RiderVehicle
+from app.modules.jobs.models import ContactReveal
+from app.modules.riders.models import RiderDocument, RiderProfile, RiderVehicle
+from app.modules.storage import StorageError, StorageProvider
 from app.modules.tracking.models import TrackingShareLink
 from app.modules.tracking.schemas import (
     RecipientTrackingResponse,
+    RiderContactResponse,
     SenderTrackingResponse,
     TrackingPoint,
     TrackingPosition,
@@ -86,6 +89,13 @@ class TrackingNotFound(TrackingError):
 
     code = "TRACKING_LINK_NOT_FOUND"
     status_code = 404
+
+
+class RiderContactNotAvailable(TrackingError):
+    """D7: no rider phone before assignment or after a terminal state."""
+
+    code = "RIDER_CONTACT_NOT_AVAILABLE"
+    status_code = 409
 
 
 @dataclass
@@ -300,7 +310,45 @@ def _haversine_m(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
     return 2 * 6_371_000 * math.asin(min(1.0, math.sqrt(haversine)))
 
 
-def _rider_view(db: Session, task: DeliveryTask) -> TrackingRider | None:
+def _rider_photo(
+    db: Session, rider: RiderProfile, storage: StorageProvider | None
+) -> tuple[str | None, datetime | None]:
+    """Approved PROFILE_PHOTO as a short-lived presigned URL, or None.
+
+    Only an APPROVED image document is ever shown (a pending/rejected
+    upload or a PDF parked under PROFILE_PHOTO stays private), and a
+    storage failure degrades to the initial avatar instead of breaking
+    tracking. The storage key itself is never returned.
+    """
+    if storage is None:
+        return None, None
+    document = db.scalar(
+        select(RiderDocument)
+        .where(
+            RiderDocument.rider_id == rider.id,
+            RiderDocument.document_type == "PROFILE_PHOTO",
+            RiderDocument.status == "APPROVED",
+            RiderDocument.mime_type.in_(
+                ("image/jpeg", "image/png", "image/webp")
+            ),
+        )
+        .order_by(RiderDocument.created_at.desc())
+        .limit(1)
+    )
+    if document is None:
+        return None, None
+    try:
+        presigned = storage.presign_download(storage_key=document.storage_key)
+    except StorageError:
+        return None, None
+    return presigned.download_url, presigned.expires_at
+
+
+def _rider_view(
+    db: Session,
+    task: DeliveryTask,
+    storage: StorageProvider | None = None,
+) -> TrackingRider | None:
     status = DeliveryStatus(task.status)
     if task.assigned_rider_id is None or status not in ACTIVE_ASSIGNMENT_STATUSES:
         return None
@@ -314,6 +362,7 @@ def _rider_view(db: Session, task: DeliveryTask) -> TrackingRider | None:
         .limit(1)
     )
     average, count = rider_rating_aggregate(db, rider.id)
+    photo_url, photo_url_expires_at = _rider_photo(db, rider, storage)
     return TrackingRider(
         first_name=rider.first_name,
         vehicle_type=vehicle.vehicle_type if vehicle else None,
@@ -321,6 +370,8 @@ def _rider_view(db: Session, task: DeliveryTask) -> TrackingRider | None:
         vehicle_registration=vehicle.registration_number if vehicle else None,
         rating_average=average,
         rating_count=count,
+        photo_url=photo_url,
+        photo_url_expires_at=photo_url_expires_at,
     )
 
 
@@ -401,6 +452,7 @@ def recipient_tracking(
     *,
     config: TrackingConfig,
     now: datetime | None = None,
+    storage: StorageProvider | None = None,
 ) -> RecipientTrackingResponse:
     now = now or datetime.now(UTC)
     status = DeliveryStatus(ctx.task.status)
@@ -421,7 +473,7 @@ def recipient_tracking(
         is_terminal=status in TERMINAL_STATUSES,
         dropoff_area=ctx.quote.dropoff_area,
         dropoff_city=ctx.quote.dropoff_city,
-        rider=_rider_view(db, ctx.task),
+        rider=_rider_view(db, ctx.task, storage),
         position=position,
         eta_minutes=eta_minutes,
         eta_target=eta_target,
@@ -437,8 +489,9 @@ def sender_tracking(
     *,
     config: TrackingConfig,
     now: datetime | None = None,
+    storage: StorageProvider | None = None,
 ) -> SenderTrackingResponse:
-    base = recipient_tracking(db, ctx, config=config, now=now)
+    base = recipient_tracking(db, ctx, config=config, now=now, storage=storage)
     link = live_share_link(db, ctx.task.id)
     return SenderTrackingResponse(
         **base.model_dump(),
@@ -457,9 +510,10 @@ def sender_tracking_for_order(
     sender: User,
     config: TrackingConfig,
     now: datetime | None = None,
+    storage: StorageProvider | None = None,
 ) -> SenderTrackingResponse:
     ctx = _owned_order_context(db, order_id=order_id, sender=sender)
-    return sender_tracking(db, ctx, config=config, now=now)
+    return sender_tracking(db, ctx, config=config, now=now, storage=storage)
 
 
 def tracking_for_task_viewer(
@@ -469,6 +523,7 @@ def tracking_for_task_viewer(
     viewer: User,
     config: TrackingConfig,
     now: datetime | None = None,
+    storage: StorageProvider | None = None,
 ) -> SenderTrackingResponse:
     """Authenticated task tracking: sender or assigned rider only."""
     task = db.get(DeliveryTask, task_id)
@@ -476,11 +531,67 @@ def tracking_for_task_viewer(
         raise TrackingNotFound("Tracking not found")
     ctx = _load_context(db, task)
     if ctx.order.customer_user_id == viewer.id:
-        return sender_tracking(db, ctx, config=config, now=now)
+        return sender_tracking(db, ctx, config=config, now=now, storage=storage)
     rider = db.scalar(select(RiderProfile).where(RiderProfile.user_id == viewer.id))
     if rider is not None and task.assigned_rider_id == rider.id:
-        return sender_tracking(db, ctx, config=config, now=now)
+        return sender_tracking(db, ctx, config=config, now=now, storage=storage)
     raise TrackingNotFound("Tracking not found")
+
+
+def reveal_rider_contact(
+    db: Session,
+    *,
+    order_id: UUID,
+    sender: User,
+    now: datetime | None = None,
+) -> RiderContactResponse:
+    """D7 rider-card call reveal: sender only, after assignment, logged.
+
+    The number is never in any tracking payload. This is the one
+    sender-side reveal path: order ownership is required (non-owners
+    get the generic 404), the rider must be actively assigned (before
+    assignment and after a terminal state the number hides again,
+    409), and a ContactReveal audit row is written in the caller's
+    transaction — the endpoint commits before responding, so a number
+    is never returned without its log row. The anonymous recipient
+    share link gets no reveal: there is no viewer to log.
+    """
+    ctx = _owned_order_context(db, order_id=order_id, sender=sender)
+    status = DeliveryStatus(ctx.task.status)
+    if (
+        ctx.task.assigned_rider_id is None
+        or status not in ACTIVE_ASSIGNMENT_STATUSES
+    ):
+        raise RiderContactNotAvailable(
+            "Your rider's number is available once a rider is assigned "
+            "and until the delivery ends."
+        )
+    rider = db.get(RiderProfile, ctx.task.assigned_rider_id)
+    rider_user = db.get(User, rider.user_id) if rider is not None else None
+    if rider is None or rider_user is None:
+        raise RiderContactNotAvailable(
+            "Your rider's number is not available for this delivery."
+        )
+    revealed_at = now or datetime.now(UTC)
+    db.add(
+        ContactReveal(
+            id=uuid4(),
+            task_id=ctx.task.id,
+            order_id=ctx.order.id,
+            viewer_user_id=sender.id,
+            viewer_role="SENDER",
+            revealed_fields="rider_phone",
+            created_at=revealed_at,
+        )
+    )
+    db.flush()
+    return RiderContactResponse(
+        order_id=ctx.order.id,
+        task_id=ctx.task.id,
+        rider_first_name=rider.first_name,
+        phone_e164=rider_user.phone_e164,
+        revealed_at=revealed_at,
+    )
 
 
 # --- SMS matrix completion (design §4) -------------------------------------
