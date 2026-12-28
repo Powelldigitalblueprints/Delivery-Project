@@ -6,6 +6,9 @@ import { ghs, quoteBreakdown, type PaymentMethod } from "../lib/pricing";
 import { bookingErrorStep, normalizeGhanaPhone, parseGhsAmount, sameLocationWarning, validateBooking, validateDetailsStep, type BookingDraft } from "../lib/validation";
 import { savePendingPayment } from "../lib/paymentReturn";
 import PinDropPanel from "../components/PinDropPanel";
+import AddressSearch from "../components/AddressSearch";
+import SavedPlaces from "../components/SavedPlaces";
+import type { AddressSuggestion, SavedPlace } from "../lib/places";
 import type { PinId } from "../components/map/MapView";
 import type { LatLng } from "../lib/geo";
 
@@ -190,6 +193,24 @@ export default function BookPage() {
     else { set("dropoffLat", pos.latitude); set("dropoffLng", pos.longitude); set("dropoffArea", "Custom pin"); }
   }
   function onActivePinChange(pin: PinId) { setActivePin(pin); }
+  // Address-search selection / saved place: set pin coords + address/area
+  // together so the order text always matches the pin. Landmark is only
+  // overwritten when the place carries one; manual fields stay editable.
+  function applyPlace(which: "pickup" | "dropoff",
+    place: AddressSuggestion | SavedPlace) {
+    setActivePin(which);
+    if (which === "pickup") {
+      set("pickupLat", place.latitude); set("pickupLng", place.longitude);
+      set("pickupArea", place.area); set("pickupAddress", place.addressText);
+      if ("landmark" in place && place.landmark)
+        set("pickupLandmark", place.landmark);
+    } else {
+      set("dropoffLat", place.latitude); set("dropoffLng", place.longitude);
+      set("dropoffArea", place.area); set("dropoffAddress", place.addressText);
+      if ("landmark" in place && place.landmark)
+        set("dropoffLandmark", place.landmark);
+    }
+  }
   function goStep(next: number) {
     if (next > step) {
       // Block advancing with incomplete details: inline errors on every
@@ -218,8 +239,12 @@ export default function BookPage() {
         if (which === "pickup") { set("pickupArea", p.area); set("pickupLat", p.latitude); set("pickupLng", p.longitude); }
         else { set("dropoffArea", p.area); set("dropoffLat", p.latitude); set("dropoffLng", p.longitude); }
       }}>
-      {(which === "pickup" ? d.pickupArea : d.dropoffArea) === "Custom pin" &&
-        <option value="Custom pin">Custom pin (map / my location)</option>}
+      {!PRESET_PLACES.some((p) => p.area ===
+          (which === "pickup" ? d.pickupArea : d.dropoffArea)) &&
+        <option value={which === "pickup" ? d.pickupArea : d.dropoffArea}>
+          {which === "pickup" ? d.pickupArea : d.dropoffArea}
+          {(which === "pickup" ? d.pickupArea : d.dropoffArea) === "Custom pin"
+            ? " (map / my location)" : ""}</option>}
       {PRESET_PLACES.map((p) => <option key={p.area} value={p.area}>{p.label}</option>)}
     </select>
   );
@@ -275,6 +300,9 @@ export default function BookPage() {
       {step === 0 && <section className="card"><h2>Pickup</h2>{fatalBox}
         <label>Your name</label><input value={d.senderName} onChange={(e) => set("senderName", e.target.value)} autoComplete="name" />{err("senderName")}
         <label>Your phone (MoMo number)</label><input value={d.senderPhone} onChange={(e) => set("senderPhone", e.target.value)} inputMode="tel" placeholder="024 000 0000" />{err("senderPhone")}
+        <AddressSearch label="Search pickup address"
+          placeholder="Start typing a place or street in Accra"
+          onSelect={(s) => applyPlace("pickup", s)} />
         <label>Pickup area</label>{placeSelect("pickup")}
         <label>Pickup address</label><input value={d.pickupAddress} onChange={(e) => set("pickupAddress", e.target.value)} placeholder="House / shop / office" />{err("pickupAddress")}
         <label>Nearby landmark</label><input value={d.pickupLandmark} onChange={(e) => set("pickupLandmark", e.target.value)} placeholder="e.g. Opposite the filling station" />{err("pickupLandmark")}
@@ -283,12 +311,24 @@ export default function BookPage() {
       {step === 0 && <section className="card"><h2>Dropoff & recipient</h2>
         <label>Recipient name</label><input value={d.recipientName} onChange={(e) => set("recipientName", e.target.value)} />{err("recipientName")}
         <label>Recipient phone</label><input value={d.recipientPhone} onChange={(e) => set("recipientPhone", e.target.value)} inputMode="tel" placeholder="055 000 0000" />{err("recipientPhone")}
+        <AddressSearch label="Search dropoff address"
+          placeholder="Start typing a place or street in Accra"
+          onSelect={(s) => applyPlace("dropoff", s)} />
         <label>Dropoff area</label>{placeSelect("dropoff")}
         <label>Delivery address</label><input value={d.dropoffAddress} onChange={(e) => set("dropoffAddress", e.target.value)} />{err("dropoffAddress")}
         <label>Nearby landmark</label><input value={d.dropoffLandmark} onChange={(e) => set("dropoffLandmark", e.target.value)} />{err("dropoffLandmark")}
         <label>GhanaPost GPS code (optional)</label>
         <input value={d.ghanaPostGps} onChange={(e) => set("ghanaPostGps", e.target.value.toUpperCase())} placeholder="GA-123-4567" />{err("ghanaPostGps")}
         </section>}
+
+      {step === 0 && <SavedPlaces
+        pickup={{ addressText: d.pickupAddress.trim() || d.pickupArea,
+          area: d.pickupArea, latitude: d.pickupLat, longitude: d.pickupLng,
+          landmark: d.pickupLandmark.trim() || null }}
+        dropoff={{ addressText: d.dropoffAddress.trim() || d.dropoffArea,
+          area: d.dropoffArea, latitude: d.dropoffLat, longitude: d.dropoffLng,
+          landmark: d.dropoffLandmark.trim() || null }}
+        onUse={applyPlace} />}
 
       {step === 0 && <section className="card"><h2>Package</h2>
         <label>Category</label>
