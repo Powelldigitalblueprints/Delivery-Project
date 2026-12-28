@@ -5,11 +5,13 @@ import type { AdminBoard, BoardRider, BoardTask } from "./admin";
 import { ACTIVE_STATUSES, codSummary } from "./admin";
 
 export type AdminTab = "overview" | "live" | "deliveries" | "riders"
-  | "finance" | "claims" | "settings" | "audit";
+  | "merchants" | "customers" | "finance" | "claims" | "reports"
+  | "settings" | "audit";
 export const ADMIN_TABS: Array<[AdminTab, string]> = [
   ["overview", "Overview"], ["live", "Live operations"],
   ["deliveries", "Deliveries"], ["riders", "Riders"],
-  ["finance", "Finance"], ["claims", "Claims"],
+  ["merchants", "Merchants"], ["customers", "Customers"],
+  ["finance", "Finance"], ["claims", "Claims"], ["reports", "Reports"],
   ["settings", "Settings"], ["audit", "Audit"],
 ];
 const LEGACY: Record<string, AdminTab> = {

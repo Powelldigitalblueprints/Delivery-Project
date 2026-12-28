@@ -8,7 +8,8 @@ import { quoteBreakdown, type LatLng } from "../lib/pricing";
 import { mockRiderAt } from "../lib/mockRider";
 import { ApiError } from "./client";
 import type {
-  AdminBoard, AdminRiderResponse, AuditEntry, ClaimResponse,
+  AdminBoard, AdminCustomerResponse, AdminMerchantResponse,
+  AdminReportSummary, AdminRiderResponse, AuditEntry, ClaimResponse,
   CodCollectionResponse, ContactReveal, CourierOrderResponse,
   CourierQuoteCreate, CourierQuoteResponse, EarningsHistoryEntry,
   JobResponse, LockedCodeItem, OfferResponse, RecipientTrackingResponse,
@@ -215,6 +216,45 @@ export function createMockApi(): YenkoPaApi {
       status: "SUSPENDED", reviewed_by: "sample-admin",
       rejection_reason: "SAMPLE: repeated late pickups", suspension_effects: null },
   ];
+  const adminMerchants: AdminMerchantResponse[] = [
+    { id: "merchant-accra-goods", owner_user_id: "sample-owner-1",
+      legal_name: "Accra Goods Ltd (SAMPLE)", display_name: "Accra Goods",
+      business_type: "RETAIL", registration_number: null,
+      tax_identification_number: null, contact_email: null,
+      contact_phone_e164: "+233200000031", description: null,
+      status: "PENDING", rejection_reason: null, reviewed_at: null,
+      reviewed_by: null, created_at: ago(240), updated_at: ago(240) },
+    { id: "merchant-osu-pharmacy", owner_user_id: "sample-owner-2",
+      legal_name: "Osu Pharmacy Ltd (SAMPLE)", display_name: "Osu Pharmacy",
+      business_type: "PHARMACY", registration_number: null,
+      tax_identification_number: null, contact_email: null,
+      contact_phone_e164: "+233200000032", description: null,
+      status: "APPROVED", rejection_reason: null, reviewed_at: ago(60 * 30),
+      reviewed_by: "sample-admin", created_at: ago(60 * 50),
+      updated_at: ago(60 * 30) },
+    { id: "merchant-labadi-foods", owner_user_id: "sample-owner-3",
+      legal_name: "Labadi Foods Ltd (SAMPLE)", display_name: "Labadi Foods",
+      business_type: "RESTAURANT", registration_number: null,
+      tax_identification_number: null, contact_email: null,
+      contact_phone_e164: "+233200000033", description: null,
+      status: "SUSPENDED", rejection_reason: "SAMPLE: repeated late handovers",
+      reviewed_at: ago(60 * 12), reviewed_by: "sample-admin",
+      created_at: ago(60 * 90), updated_at: ago(60 * 12) },
+  ];
+  const adminCustomers: AdminCustomerResponse[] = [
+    { id: "sample-customer-ama", phone_e164: "+233200000041",
+      email: "ama.sample@example.com", first_name: "Ama",
+      last_name: "Serwaa", status: "ACTIVE", created_at: ago(60 * 24 * 20),
+      order_count: 9, delivered_count: 8, last_order_at: ago(60 * 5) },
+    { id: "sample-customer-kofi", phone_e164: "+233200000042",
+      email: null, first_name: "Kofi", last_name: "Boateng",
+      status: "ACTIVE", created_at: ago(60 * 24 * 6),
+      order_count: 2, delivered_count: 1, last_order_at: ago(60 * 26) },
+    { id: "sample-customer-new", phone_e164: "+233200000043",
+      email: null, first_name: null, last_name: null,
+      status: "ACTIVE", created_at: ago(45),
+      order_count: 0, delivered_count: 0, last_order_at: null },
+  ];
   const board: AdminBoard = {
     generatedAt: new Date().toISOString(),
     riders: [
@@ -365,7 +405,8 @@ export function createMockApi(): YenkoPaApi {
       if (code !== MOCK_OTP) throw new ApiError(400, `SAMPLE: use OTP ${MOCK_OTP}.`);
       return { message: "Password reset (sample). Please sign in again." }; },
     async me() { await delay(120); return { id: uuid(), phone_e164: "+233200000000", email: null, status: "ACTIVE",
-      roles: ["admin"], permissions: ["riders.review", "deliveries.ops",
+      roles: ["admin"], permissions: ["riders.review", "merchants.review",
+        "deliveries.ops",
         "deliveries.audit", "claims.review", "claims.pay",
         "money.reconcile", "money.payout", "money.refund"] }; },
     async createQuote(payload) {
@@ -747,6 +788,64 @@ export function createMockApi(): YenkoPaApi {
       auditPush(`RIDER_${action.toUpperCase()}`,
         `${r.first_name} ${r.last_name}`, reason ?? "—");
       return { ...r }; },
+    async listAdminMerchants(status) { await delay(100);
+      return adminMerchants.filter((m) => !status || m.status === status)
+        .map((m) => ({ ...m })); },
+    async reviewMerchant(id, action, reason) { await delay(120);
+      const m = adminMerchants.find((x) => x.id === id);
+      if (!m) throw new ApiError(404, "Merchant application not found");
+      // Mirror backend transitions (admin.py _TRANSITIONS).
+      const reviewable = ["PENDING", "UNDER_REVIEW"].includes(m.status);
+      if (action === "approve" && !reviewable && m.status !== "SUSPENDED")
+        throw new ApiError(409, `Cannot approve an application in status ${m.status}`);
+      if (action === "reject" && !reviewable)
+        throw new ApiError(409, `Cannot reject an application in status ${m.status}`);
+      if (action === "reject" && !reason?.trim())
+        throw new ApiError(422, "A rejection reason is required");
+      if (action === "suspend" && m.status !== "APPROVED")
+        throw new ApiError(409, `Cannot suspend an application in status ${m.status}`);
+      m.status = action === "approve" ? "APPROVED"
+        : action === "reject" ? "REJECTED" : "SUSPENDED";
+      m.rejection_reason = action === "reject" ? reason : null;
+      m.reviewed_by = "sample-admin"; m.reviewed_at = new Date().toISOString();
+      m.updated_at = m.reviewed_at;
+      auditPush(`MERCHANT_${action.toUpperCase()}`, m.display_name,
+        reason ?? "—");
+      return { ...m }; },
+    async listAdminCustomers(q, limit) { await delay(100);
+      const term = (q ?? "").trim().toLowerCase();
+      return adminCustomers.filter((c) => !term
+        || [c.phone_e164, c.email ?? "", c.first_name ?? "",
+          c.last_name ?? ""].join(" ").toLowerCase().includes(term))
+        .slice(0, limit ?? 50).map((c) => ({ ...c })); },
+    async getAdminReport(): Promise<AdminReportSummary> { await delay(120);
+      // SAMPLE aggregates, internally consistent; live mode sums real rows.
+      const codGoods = collections.reduce(
+        (s, c) => s + c.collected_goods_pesewas, 0);
+      const codRemitted = collections.reduce(
+        (s, c) => s + c.remitted_pesewas, 0);
+      return { generated_at: new Date().toISOString(),
+        orders_total: 42,
+        orders_by_status: { DELIVERED: 31, EN_ROUTE: 2, SEARCHING: 1,
+          CANCELLED: 5, RETURNED: 2, EXPIRED_NO_RIDER: 1 },
+        orders_by_payment_state: { PAID: 14, COLLECTED: 17,
+          COD_DUE_ON_DELIVERY: 3, AWAITING_PREPAYMENT: 1, REFUNDED: 7 },
+        delivered_count: 31,
+        delivery_fees_total_pesewas: 81400,
+        delivery_fees_delivered_pesewas: 60420,
+        cod_collected_goods_pesewas: codGoods,
+        cod_collected_total_pesewas: collections.reduce(
+          (s, c) => s + c.collected_total_pesewas, 0),
+        cod_remitted_pesewas: codRemitted,
+        cod_outstanding_pesewas: codGoods - codRemitted,
+        merchants_by_status: Object.fromEntries(
+          [...new Set(adminMerchants.map((m) => m.status))].map((s) =>
+            [s, adminMerchants.filter((m) => m.status === s).length])),
+        riders_by_status: Object.fromEntries(
+          [...new Set(adminRiders.map((r) => r.status))].map((s) =>
+            [s, adminRiders.filter((r) => r.status === s).length])),
+        customers_count: 128,
+        claims_by_status: { SUBMITTED: 1, PAID: 2 } }; },
     async listLockedCodes() { await delay(80); return locked.map((x) => ({ ...x })); },
     async unlockCode(orderId, codeType, reason) { await delay(100);
       const item = locked.find((x) => x.order_id === orderId);

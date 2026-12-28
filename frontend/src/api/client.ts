@@ -350,6 +350,18 @@ export function createLiveApi(baseUrl: string): YenkoPaApi {
       call(`/admin/riders${status ? `?status=${encodeURIComponent(status)}` : ""}`),
     reviewRider: (id, action, reason) =>
       post(`/admin/riders/${id}/${action}`, { reason }),
+    listAdminMerchants: (status) =>
+      call(`/admin/merchants${status ? `?status=${encodeURIComponent(status)}` : ""}`),
+    reviewMerchant: (id, action, reason) =>
+      post(`/admin/merchants/${id}/${action}`, { reason }),
+    listAdminCustomers: (q, limit) => {
+      const params = new URLSearchParams();
+      if (q?.trim()) params.set("q", q.trim());
+      if (limit) params.set("limit", String(limit));
+      const suffix = params.toString();
+      return call(`/admin/customers${suffix ? `?${suffix}` : ""}`);
+    },
+    getAdminReport: () => call("/admin/reports/summary"),
     listLockedCodes: () => call("/admin/ops/locked-codes"),
     unlockCode: (orderId, codeType, reason) =>
       post(`/admin/ops/orders/${orderId}/unlock-code`,
