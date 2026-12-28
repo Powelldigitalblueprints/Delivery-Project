@@ -304,7 +304,7 @@ export default function RiderPage() {
         Go online for a 25s offer. Pickup code <strong>2468</strong>, delivery
         PIN <strong>1357</strong>, COD cash Osu → Labadi. No real SMS/payments.</div>}
 
-      <nav className="row" aria-label="Rider sections" role="tablist">
+      <nav className="row tabbar" aria-label="Rider sections" role="tablist">
         {RIDER_TABS.map((t) => <button key={t.id} role="tab" aria-selected={tab === t.id}
           className={`tabbtn ${tab === t.id ? "active" : ""}`}
           onClick={() => setTab(t.id)}>{t.label}
