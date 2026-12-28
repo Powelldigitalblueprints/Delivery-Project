@@ -11,6 +11,18 @@
 }
 html { scroll-behavior: smooth; }
 body { background: var(--yk-sand); color: var(--yk-ink); }
+
+/* P1 PR-D trust pages + footer links */
+.footer-links{display:flex;gap:1.2rem;justify-content:center;flex-wrap:wrap;margin-bottom:.6rem}
+.footer-links a{min-height:48px;display:inline-flex;align-items:center}
+.trust-page h1{letter-spacing:-.03em;margin-bottom:.2rem}
+.trust-page .card h2{margin-top:1.2rem}
+.trust-page .card h2:first-child{margin-top:0}
+.trust-page li{margin:.35rem 0}
+.trust-nav{display:flex;gap:1.2rem;flex-wrap:wrap;margin-top:1.5rem}
+.trust-nav a{min-height:48px;display:inline-flex;align-items:center}
+.support-channels{list-style:none;padding:0}
+
 .topbar {
   min-height: 76px;
   padding: .85rem clamp(1rem, 4vw, 3.5rem);

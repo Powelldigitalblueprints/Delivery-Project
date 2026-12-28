@@ -18,6 +18,7 @@ const AdminPage = lazy(() => import("./pages/AdminPage"));
 import RiderPage from "./pages/RiderPage";
 import MerchantPage from "./pages/MerchantPage";
 import AdminRoute from "./components/AdminRoute";
+import { NotFoundPage, PrivacyPage, RefundPage, SupportPage, TermsPage } from "./pages/TrustPages";
 
 function HomePage() {
   const nav = useNavigate();
@@ -86,9 +87,8 @@ function HomePage() {
           .map(([q,a])=><details className="card faq" key={q}><summary>{q}</summary><p>{a}</p></details>)}
       </section>
 
-      <section className="home-cta"><div><h2>Customer Support</h2><p>Need help with a delivery? Open your order for tracking and code reissue, or sign in to continue.</p></div>
-        <Link className="btn" to="/auth">Sign in</Link></section>
-      <footer className="home-footer"><strong>YENKOPA</strong> · Let's Get Moving. · Accra pilot · Pay at the door. PIN at the door. Covered.</footer>
+      <section className="home-cta"><div><h2>Customer Support</h2><p>Need help with a delivery? Open your order for tracking and code reissue, or visit Support.</p></div>
+        <Link className="btn" to="/support">Support</Link></section>
     </main>
   );
 }
@@ -114,7 +114,12 @@ export default function App() {
         <Route path="/merchant" element={<MerchantPage />} />
         <Route path="/rider" element={<RiderPage />} />
         <Route path="/admin" element={<AdminRoute><Suspense fallback={<main className="wrap"><p className="hint">Loading admin…</p></main>}><AdminPage /></Suspense></AdminRoute>} />
-        <Route path="*" element={<Navigate to="/" replace />} />
+        <Route path="/support" element={<SupportPage />} />
+        <Route path="/terms" element={<TermsPage />} />
+        <Route path="/privacy" element={<PrivacyPage />} />
+        <Route path="/refund" element={<RefundPage />} />
+        <Route path="/refunds" element={<Navigate to="/refund" replace />} />
+        <Route path="*" element={<NotFoundPage />} />
       </Route>
     </Routes>
   );

@@ -16,10 +16,12 @@
 
 [build.environment]
   NODE_VERSION = "20"
-  # Staging defaults: point at the Render API and turn mocks OFF only
-  # once staging is live. Override per-context in the Netlify UI.
+  # Point at the Render API. Mocks are fail-closed (dev + explicit
+  # VITE_USE_MOCKS=true only), so production is live even if that var
+  # is missing. Override per-context in the Netlify UI.
   # VITE_API_BASE_URL = "https://yenkopa-api.onrender.com/api/v1"
-  # VITE_USE_MOCKS = "false"
+  # Support contact for /support (set real values in the Netlify UI):
+  # VITE_SUPPORT_PHONE / VITE_SUPPORT_WHATSAPP / VITE_SUPPORT_EMAIL
 
 # SPA fallback: every route serves the app shell (booking, tracking
 # share links /track/:token, rider, admin are client-side routes).
