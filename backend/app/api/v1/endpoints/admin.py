@@ -1,7 +1,9 @@
-"""Protected administrator review endpoints for riders and merchants.
+"""Protected administrator endpoints: rider/merchant review, customers, reports.
 
 Access is permission-based: ``riders.review`` / ``merchants.review`` (seeded
-on the ``admin`` role by migration 0007). Every decision records the actor on
+on the ``admin`` role by migration 0007) for review decisions, and
+``deliveries.ops`` for the read-only customer list and report summary.
+Every decision records the actor on
 the entity (``reviewed_by``/``reviewed_at``) and appends an
 ``admin_review_events`` audit row in the same transaction. Slice 8:
 rider suspension runs through admin ops so its dispatch/custody
@@ -14,7 +16,7 @@ from typing import Annotated
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -23,18 +25,25 @@ from app.modules.admin.models import AdminReviewEvent
 from app.modules.admin.ops import OpsError
 from app.modules.admin.ops import suspend_rider as suspend_rider_with_effects
 from app.modules.admin.schemas import (
+    AdminCustomerResponse,
     AdminMerchantResponse,
+    AdminReportSummary,
     AdminRiderResponse,
     ReviewDecisionRequest,
 )
+from app.modules.claims.models import Claim
+from app.modules.courier.models import CourierOrder
+from app.modules.customers.models import CustomerProfile
 from app.modules.dispatch.service import DispatchConfig
 from app.modules.identity.dependencies import (
+    PERMISSION_DELIVERIES_OPS,
     PERMISSION_MERCHANTS_REVIEW,
     PERMISSION_RIDERS_REVIEW,
     require_permission,
 )
 from app.modules.identity.models import User
 from app.modules.merchants.models import Merchant
+from app.modules.money.models import CodCollection
 from app.modules.riders.models import RiderProfile
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -266,3 +275,113 @@ def suspend_merchant(
         reason=payload.reason if payload else None,
     )
     return AdminMerchantResponse.model_validate(merchant)
+
+
+def _like_pattern(term: str) -> str:
+    escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
+@router.get("/customers", response_model=list[AdminCustomerResponse])
+def list_customers(
+    q: Annotated[str | None, Query(max_length=120)] = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    _actor: User = Depends(require_permission(PERMISSION_DELIVERIES_OPS)),
+    db: Session = Depends(get_db),
+) -> list[AdminCustomerResponse]:
+    """Registered users with courier-order aggregates, most recent first.
+
+    Users with no orders are included (zero counts, null last order) so
+    new sign-ups are visible; ``q`` matches phone, email or profile name.
+    """
+    order_count = func.count(CourierOrder.id)
+    delivered_count = func.coalesce(
+        func.sum(case((CourierOrder.status == "DELIVERED", 1), else_=0)), 0
+    )
+    last_order_at = func.max(CourierOrder.created_at)
+    query = (
+        select(
+            User,
+            CustomerProfile.first_name,
+            CustomerProfile.last_name,
+            order_count.label("order_count"),
+            delivered_count.label("delivered_count"),
+            last_order_at.label("last_order_at"),
+        )
+        .outerjoin(CustomerProfile, CustomerProfile.user_id == User.id)
+        .outerjoin(CourierOrder, CourierOrder.customer_user_id == User.id)
+        .group_by(User.id, CustomerProfile.first_name, CustomerProfile.last_name)
+        .order_by(last_order_at.desc().nullslast(), User.created_at.desc())
+        .limit(limit)
+    )
+    term = (q or "").strip()
+    if term:
+        pattern = _like_pattern(term)
+        query = query.where(
+            or_(
+                User.phone_e164.ilike(pattern, escape="\\"),
+                User.email.ilike(pattern, escape="\\"),
+                CustomerProfile.first_name.ilike(pattern, escape="\\"),
+                CustomerProfile.last_name.ilike(pattern, escape="\\"),
+            )
+        )
+    return [
+        AdminCustomerResponse(
+            id=user.id,
+            phone_e164=user.phone_e164,
+            email=user.email,
+            first_name=first_name,
+            last_name=last_name,
+            status=user.status,
+            created_at=user.created_at,
+            order_count=int(orders),
+            delivered_count=int(delivered),
+            last_order_at=last_order,
+        )
+        for user, first_name, last_name, orders, delivered, last_order in db.execute(
+            query
+        ).all()
+    ]
+
+
+def _count_by(db: Session, column) -> dict[str, int]:
+    rows = db.execute(
+        select(column, func.count()).group_by(column).order_by(column)
+    ).all()
+    return {str(key): int(count) for key, count in rows}
+
+
+def _sum(db: Session, column, *where) -> int:
+    return int(db.scalar(select(func.coalesce(func.sum(column), 0)).where(*where)) or 0)
+
+
+@router.get("/reports/summary", response_model=AdminReportSummary)
+def report_summary(
+    _actor: User = Depends(require_permission(PERMISSION_DELIVERIES_OPS)),
+    db: Session = Depends(get_db),
+) -> AdminReportSummary:
+    """All-time aggregates from live rows only; nothing is estimated."""
+    orders_by_status = _count_by(db, CourierOrder.status)
+    cod_collected_goods = _sum(db, CodCollection.collected_goods_pesewas)
+    cod_remitted = _sum(db, CodCollection.remitted_pesewas)
+    return AdminReportSummary(
+        generated_at=datetime.now(UTC),
+        orders_total=sum(orders_by_status.values()),
+        orders_by_status=orders_by_status,
+        orders_by_payment_state=_count_by(db, CourierOrder.payment_state),
+        delivered_count=orders_by_status.get("DELIVERED", 0),
+        delivery_fees_total_pesewas=_sum(db, CourierOrder.delivery_fee_pesewas),
+        delivery_fees_delivered_pesewas=_sum(
+            db,
+            CourierOrder.delivery_fee_pesewas,
+            CourierOrder.status == "DELIVERED",
+        ),
+        cod_collected_goods_pesewas=cod_collected_goods,
+        cod_collected_total_pesewas=_sum(db, CodCollection.collected_total_pesewas),
+        cod_remitted_pesewas=cod_remitted,
+        cod_outstanding_pesewas=cod_collected_goods - cod_remitted,
+        merchants_by_status=_count_by(db, Merchant.status),
+        riders_by_status=_count_by(db, RiderProfile.status),
+        customers_count=int(db.scalar(select(func.count(User.id))) or 0),
+        claims_by_status=_count_by(db, Claim.status),
+    )

@@ -300,6 +300,37 @@ export interface AdminRiderResponse extends RiderProfileResponse {
   reviewed_by: string | null;
   suspension_effects: Record<string, unknown> | null;
 }
+/** GET /admin/merchants (merchants.review) — merchant profile + reviewer. */
+export interface AdminMerchantResponse extends MerchantProfile {
+  reviewed_by: string | null;
+}
+/** GET /admin/customers (deliveries.ops) — user + courier-order aggregates. */
+export interface AdminCustomerResponse {
+  id: string; phone_e164: string; email: string | null;
+  first_name: string | null; last_name: string | null;
+  status: string; created_at: string;
+  order_count: number; delivered_count: number;
+  last_order_at: string | null;
+}
+/** GET /admin/reports/summary (deliveries.ops) — real aggregates only.
+ *  COD outstanding is goods-basis: collected_goods - remitted. */
+export interface AdminReportSummary {
+  generated_at: string;
+  orders_total: number;
+  orders_by_status: Record<string, number>;
+  orders_by_payment_state: Record<string, number>;
+  delivered_count: number;
+  delivery_fees_total_pesewas: number;
+  delivery_fees_delivered_pesewas: number;
+  cod_collected_goods_pesewas: number;
+  cod_collected_total_pesewas: number;
+  cod_remitted_pesewas: number;
+  cod_outstanding_pesewas: number;
+  merchants_by_status: Record<string, number>;
+  riders_by_status: Record<string, number>;
+  customers_count: number;
+  claims_by_status: Record<string, number>;
+}
 export interface LockedCodeItem {
   order_id: string; reference: string; status: string;
   pickup_code_locked_at: string | null; delivery_pin_locked_at: string | null;
@@ -405,6 +436,14 @@ export interface AdminApi {
   listAdminRiders(status?: string): Promise<AdminRiderResponse[]>;
   reviewRider(id: string, action: "approve" | "reject" | "suspend",
     reason: string | null): Promise<AdminRiderResponse>;
+  /** GET /admin/merchants (merchants.review). */
+  listAdminMerchants(status?: string): Promise<AdminMerchantResponse[]>;
+  reviewMerchant(id: string, action: "approve" | "reject" | "suspend",
+    reason: string | null): Promise<AdminMerchantResponse>;
+  /** GET /admin/customers?q=&limit= (deliveries.ops, limit <= 100). */
+  listAdminCustomers(q?: string, limit?: number): Promise<AdminCustomerResponse[]>;
+  /** GET /admin/reports/summary (deliveries.ops). */
+  getAdminReport(): Promise<AdminReportSummary>;
   listLockedCodes(): Promise<LockedCodeItem[]>;
   unlockCode(orderId: string, codeType: "PICKUP_CODE" | "DELIVERY_PIN",
     reason: string): Promise<{ unlocked: boolean; reference: string }>;

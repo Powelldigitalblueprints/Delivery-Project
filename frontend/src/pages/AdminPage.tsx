@@ -1,6 +1,7 @@
 /**
  * F4 admin live — pilot cockpit.
- * Real backend contracts (slice 8 + money/claims): rider review, locked
+ * Real backend contracts (slice 8 + money/claims): rider/merchant review,
+ * customer list, report summary, locked
  * codes, force-transition/reassign, without-PIN disposition,
  * contact-reveals, claims queue/decide/pay, reconciliation, COD
  * collections, payout batches, refunds. Each endpoint is permission-
@@ -13,7 +14,8 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, API_MODE, ApiError } from "../api";
 import type {
-  AdminBoard, AdminRiderResponse, AuditEntry, ClaimResponse,
+  AdminBoard, AdminCustomerResponse, AdminMerchantResponse,
+  AdminReportSummary, AdminRiderResponse, AuditEntry, ClaimResponse,
   DispatchMonitor,
   CodCollectionResponse, ContactReveal, LockedCodeItem,
   PaymentIntentResponse, PricingConfigResponse, ReconciliationResponse,
@@ -39,7 +41,7 @@ const agoLabel = (iso: string | null) => {
   return m < 1 ? "now" : m < 60 ? `${m}m ago` : `${Math.round(m / 60)}h ago`;
 };
 const pillCls = (s: string) =>
-  ["APPROVED", "DELIVERED", "PAID", "EN_ROUTE"].includes(s) ? "pill"
+  ["APPROVED", "DELIVERED", "PAID", "EN_ROUTE", "ACTIVE"].includes(s) ? "pill"
   : ["REJECTED", "SUSPENDED", "EXPIRED_NO_RIDER"].includes(s) ? "pill grey"
   : "pill amber";
 
@@ -57,11 +59,17 @@ export default function AdminPage() {
   const [mapOnline, setMapOnline] = useState(false);
   const [riderQuery, setRiderQuery] = useState("");
   const [riderStatus, setRiderStatus] = useState("ALL");
+  const [merchantStatus, setMerchantStatus] = useState("ALL");
+  const [customerQuery, setCustomerQuery] = useState("");
+  const customerQueryRef = useRef("");
   const [claimStatus, setClaimStatus] = useState("ALL");
   const [board, setBoard] = useState<AdminBoard | null>(null);
   const [monitor, setMonitor] = useState<DispatchMonitor | null>(null);
   const [boardGap, setBoardGap] = useState<string | null>(null);
   const [riders, setRiders] = useState<AdminRiderResponse[]>([]);
+  const [merchants, setMerchants] = useState<AdminMerchantResponse[]>([]);
+  const [customers, setCustomers] = useState<AdminCustomerResponse[]>([]);
+  const [report, setReport] = useState<AdminReportSummary | null>(null);
   const [locked, setLocked] = useState<LockedCodeItem[]>([]);
   const [withoutPin, setWithoutPin] = useState<WithoutPinItem[]>([]);
   const [claims, setClaims] = useState<ClaimResponse[]>([]);
@@ -95,6 +103,10 @@ export default function AdminPage() {
       settle(api.getBoard(), setBoard),
       settle(api.getDispatchMonitor(), setMonitor),
       settle(api.listAdminRiders(), setRiders),
+      settle(api.listAdminMerchants(), setMerchants),
+      settle(api.listAdminCustomers(customerQueryRef.current, 100),
+        setCustomers),
+      settle(api.getAdminReport(), setReport),
       settle(api.listLockedCodes(), setLocked),
       settle(api.listWithoutPin(true), setWithoutPin),
       settle(api.listClaims(), setClaims),
@@ -135,6 +147,17 @@ export default function AdminPage() {
     return true;
   };
 
+  const searchCustomers = async () => {
+    customerQueryRef.current = customerQuery.trim();
+    try {
+      setCustomers(await api.listAdminCustomers(customerQueryRef.current, 100));
+      setError(null);
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : "Customer search failed.");
+      if (e instanceof ApiError) setErrorStatus(e.status);
+    }
+  };
+
   const alerts = useMemo(() => board ? deriveAlerts(board, nowMs) : [],
     [board, nowMs]);
   const stats = useMemo(() => board ? dispatchStats(board, nowMs) : null,
@@ -151,6 +174,8 @@ export default function AdminPage() {
   const mapBoard = board ? filterBoard(board,
     { status: mapStatus, riderId: mapRider, onlineOnly: mapOnline }) : null;
   const visibleRiders = filterRiders(riders, riderQuery, riderStatus);
+  const visibleMerchants = merchants.filter((m) =>
+    merchantStatus === "ALL" || m.status === merchantStatus);
   const visibleClaims = claims.filter((c) =>
     claimStatus === "ALL" || c.status === claimStatus);
 
@@ -162,7 +187,8 @@ export default function AdminPage() {
           simulate slice-8 rules locally; nothing is sent.</>}
         {access === "denied" && <><strong>Admin access denied.</strong> Sign in
           with an account holding admin permissions (riders.review,
-          deliveries.ops, claims.review, money.reconcile…). The backend
+          merchants.review, deliveries.ops, claims.review,
+          money.reconcile…). The backend
           enforces each permission per endpoint.</>}
         {access !== "sample" && access !== "denied" && <>
           Live board, queues, pricing and audit below; permissions are
@@ -176,6 +202,8 @@ export default function AdminPage() {
           <button key={id} role="tab" aria-selected={tab === id}
             className={`step tabbtn${tab === id ? " on" : ""}`}
             onClick={() => setTab(id)}>{label}
+            {id === "merchants" && merchants.some((m) => m.status === "PENDING")
+              ? ` (${merchants.filter((m) => m.status === "PENDING").length})` : ""}
             {id === "claims" && claims.some((c) => c.status === "SUBMITTED")
               ? ` (${claims.filter((c) => c.status === "SUBMITTED").length})` : ""}
             {id === "live" && alerts.length ? ` (${alerts.length} alerts)` : ""}
@@ -184,7 +212,7 @@ export default function AdminPage() {
       </div>
       <label>Reason for audited actions
         <input ref={reasonRef} value={reason} onChange={(e) => setReason(e.target.value)}
-          placeholder="Required for suspend / force / reassign / unlock / disposition" />
+          placeholder="Required for reject / suspend / force / reassign / unlock / disposition" />
       </label>
 
       {tab === "overview" && (<>
@@ -211,9 +239,12 @@ export default function AdminPage() {
           <button className="btn ghost" onClick={() => setTab("deliveries")}>Deliveries</button>
           <button className="btn ghost" onClick={() => setTab("finance")}>Finance / COD</button>
           <button className="btn ghost" onClick={() => setTab("claims")}>Claims</button>
-        </div><p className="hint">Customers, merchants and reports have no admin
-          list endpoint yet — not shown rather than faked (backend B1/B7).
-          Merchant review remains permission-gated server-side.</p></section>
+          <button className="btn ghost" onClick={() => setTab("merchants")}>Merchants</button>
+          <button className="btn ghost" onClick={() => setTab("customers")}>Customers</button>
+          <button className="btn ghost" onClick={() => setTab("reports")}>Reports</button>
+        </div><p className="hint">Merchants, customers and reports are live
+          admin endpoints (merchants.review / deliveries.ops), enforced
+          server-side per permission.</p></section>
         <OpsQueues locked={locked} withoutPin={withoutPin} busy={busy}
           onUnlock={(item, codeType) => needReason() && act(async () => {
             const r = await api.unlockCode(item.order_id, codeType, reason);
@@ -469,6 +500,88 @@ export default function AdminPage() {
         </>
       )}
 
+      {tab === "merchants" && (
+        <>
+          <p className="hint">Approve/reject/suspend via
+            <code> /admin/merchants </code>(merchants.review). Reject and
+            suspend need a reason in the box at the top; every decision is
+            audited server-side.</p>
+          <div className="admin-filters" aria-label="Merchant filters">
+            <label>Status<select value={merchantStatus}
+              onChange={(e) => setMerchantStatus(e.target.value)}>
+              <option value="ALL">All statuses</option>
+              {distinct(merchants.map((m) => m.status)).map((v) =>
+                <option key={v} value={v}>{v}</option>)}</select></label>
+          </div>
+          {visibleMerchants.length === 0 &&
+            <EmptyState title="No merchants match" />}
+          {visibleMerchants.map((m) => (
+            <section className="card" key={m.id}>
+              <div className="row"><h3>{m.display_name}</h3>
+                <span className={pillCls(m.status)}>{m.status}</span>
+                <span className="hint">{m.legal_name} · {m.business_type} ·
+                  {" "}{m.contact_phone_e164}
+                  {m.contact_email ? ` · ${m.contact_email}` : ""} ·
+                  applied {agoLabel(m.created_at)}</span>
+              </div>
+              {m.description && <p className="hint">{m.description}</p>}
+              {m.rejection_reason &&
+                <p className="hint">Reason: {m.rejection_reason}</p>}
+              <div className="row">
+                {(["approve", "reject", "suspend"] as const).map((a) => (
+                  <button key={a} disabled={busy}
+                    className={a === "approve" ? "btn" : "btn ghost"}
+                    onClick={() => (a === "approve" || needReason()) && act(async () => {
+                      const res = await api.reviewMerchant(m.id, a,
+                        reason.trim() || null);
+                      return `${m.display_name} → ${res.status}.`;
+                    })}>{a}</button>))}
+              </div>
+            </section>
+          ))}
+        </>
+      )}
+
+      {tab === "customers" && (
+        <>
+          <p className="hint">Registered users with courier-order counts via
+            <code> /admin/customers </code>(deliveries.ops), most recent
+            order first. Users with no orders are included.</p>
+          <div className="admin-filters" aria-label="Customer search">
+            <label>Search customers<input value={customerQuery}
+              placeholder="Name, phone or email"
+              onChange={(e) => setCustomerQuery(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter") void searchCustomers(); }} /></label>
+            <button className="btn" onClick={() => void searchCustomers()}>
+              Search</button>
+            {customerQueryRef.current && <button className="btn ghost"
+              onClick={() => { setCustomerQuery("");
+                customerQueryRef.current = ""; void load(); }}>Clear</button>}
+          </div>
+          {customers.length === 0 && <EmptyState title="No customers match">
+            Try a different name, phone or email search.</EmptyState>}
+          {customers.length > 0 && <section className="card">
+            <div className="admin-table-wrap"><table>
+              <thead><tr><th>Customer</th><th>Phone</th><th>Email</th>
+                <th>Status</th><th>Orders</th><th>Delivered</th>
+                <th>Last order</th><th>Joined</th></tr></thead>
+              <tbody>{customers.map((c) => <tr key={c.id}>
+                <td><strong>{[c.first_name, c.last_name]
+                  .filter(Boolean).join(" ") || "—"}</strong></td>
+                <td>{c.phone_e164}</td>
+                <td>{c.email ?? "—"}</td>
+                <td><span className={pillCls(c.status)}>{c.status}</span></td>
+                <td>{c.order_count}</td>
+                <td>{c.delivered_count}</td>
+                <td>{agoLabel(c.last_order_at)}</td>
+                <td>{agoLabel(c.created_at)}</td>
+              </tr>)}</tbody></table></div>
+            <p className="hint">Showing {customers.length} customer(s),
+              up to 100 per search.</p>
+          </section>}
+        </>
+      )}
+
       {tab === "finance" && (
         <>
           {recon && <div className="grid three">
@@ -599,6 +712,61 @@ export default function AdminPage() {
         })}
       </>}
 
+      {tab === "reports" && (
+        <>
+          <p className="hint">All-time aggregates from live rows via
+            <code> /admin/reports/summary </code>(deliveries.ops) — counted
+            and summed server-side, never estimated.
+            {report ? ` Generated ${agoLabel(report.generated_at)}.` : ""}</p>
+          {!report && <Skeleton lines={4} />}
+          {report && <>
+            <div className="grid three admin-kpis">
+              <KpiCard label="Orders (all time)" value={report.orders_total}
+                hint={`${report.delivered_count} delivered`} />
+              <KpiCard label="Delivery fees (delivered)"
+                value={ghs(report.delivery_fees_delivered_pesewas)}
+                hint={`${ghs(report.delivery_fees_total_pesewas)} across all orders`} />
+              <KpiCard label="COD outstanding"
+                value={ghs(report.cod_outstanding_pesewas)}
+                hint="Goods cash collected, not yet remitted" />
+              <KpiCard label="Customers" value={report.customers_count}
+                hint="Registered users" />
+              <KpiCard label="Merchants"
+                value={Object.values(report.merchants_by_status)
+                  .reduce((s, n) => s + n, 0)}
+                hint={`${report.merchants_by_status.PENDING ?? 0} pending review`} />
+              <KpiCard label="Open claims"
+                value={(report.claims_by_status.SUBMITTED ?? 0)
+                  + (report.claims_by_status.UNDER_REVIEW ?? 0)}
+                hint="Submitted or under review" />
+            </div>
+            <div className="grid three">
+              <ReportBreakdown title="Orders by status"
+                rows={report.orders_by_status} />
+              <ReportBreakdown title="Orders by payment state"
+                rows={report.orders_by_payment_state} />
+              <section className="card"><h3>COD cash</h3>
+                <table><tbody>
+                  <tr><td>Collected (goods)</td>
+                    <td>{ghs(report.cod_collected_goods_pesewas)}</td></tr>
+                  <tr><td>Collected (total incl. fees)</td>
+                    <td>{ghs(report.cod_collected_total_pesewas)}</td></tr>
+                  <tr><td>Remitted</td>
+                    <td>{ghs(report.cod_remitted_pesewas)}</td></tr>
+                  <tr><td>Outstanding</td>
+                    <td>{ghs(report.cod_outstanding_pesewas)}</td></tr>
+                </tbody></table></section>
+              <ReportBreakdown title="Merchants by status"
+                rows={report.merchants_by_status} />
+              <ReportBreakdown title="Riders by status"
+                rows={report.riders_by_status} />
+              <ReportBreakdown title="Claims by status"
+                rows={report.claims_by_status} />
+            </div>
+          </>}
+        </>
+      )}
+
       {tab === "settings" && <section className="card">
         <h2>Pricing / config (read-only)</h2>
         <p className="hint">Live settled config from the backend
@@ -624,6 +792,19 @@ export default function AdminPage() {
       </>}
     </main>
   );
+}
+
+function ReportBreakdown({ title, rows }: {
+  title: string; rows: Record<string, number>;
+}) {
+  const entries = Object.entries(rows).sort(([a], [b]) => a.localeCompare(b));
+  return <section className="card"><h3>{title}</h3>
+    {entries.length === 0 && <p className="hint">None yet.</p>}
+    {entries.length > 0 && <table><tbody>
+      {entries.map(([k, v]) => <tr key={k}>
+        <td><span className={pillCls(k)}>{k}</span></td><td>{v}</td></tr>)}
+    </tbody></table>}
+  </section>;
 }
 
 function OpsQueues({ locked, withoutPin, busy, onUnlock, onDisposition }: {
