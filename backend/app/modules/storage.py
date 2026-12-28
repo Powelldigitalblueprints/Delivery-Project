@@ -60,6 +60,33 @@ class StorageError(Exception):
     code = "STORAGE_ERROR"
     status_code = 422
 
+    def __init__(self, message: str, *, provider_code: str | None = None,
+                 provider_message: str | None = None,
+                 provider_status: int | None = None) -> None:
+        super().__init__(message)
+        self.provider_code = provider_code
+        self.provider_message = provider_message
+        self.provider_status = provider_status
+
+
+def _provider_error(exc: Exception) -> tuple[str, str, int | None]:
+    """Exact provider code/message, sanitised (never credentials).
+
+    Botocore ClientError carries response['Error']['Code'/'Message']
+    and ResponseMetadata HTTPStatusCode. Other SDK/network errors
+    fall back to the exception type name only -- str(exc) can carry
+    endpoint/credential detail and is never surfaced.
+    """
+    response = getattr(exc, "response", None)
+    if isinstance(response, dict):
+        error = response.get("Error") or {}
+        code = str(error.get("Code") or "").strip()[:80]
+        message = " ".join(str(error.get("Message") or "").split())[:300]
+        status = (response.get("ResponseMetadata") or {}).get("HTTPStatusCode")
+        if code:
+            return code, message, status if isinstance(status, int) else None
+    return type(exc).__name__, "", None
+
 
 class StorageNotConfigured(StorageError):
     code = "STORAGE_NOT_CONFIGURED"
@@ -98,6 +125,15 @@ class StoredUpload:
 
 
 @dataclass(frozen=True)
+class StorageHealth:
+    ok: bool
+    bucket: str
+    wrote: bool
+    read: bool
+    deleted: bool
+
+
+@dataclass(frozen=True)
 class PresignedDownload:
     download_url: str
     expires_at: datetime
@@ -116,6 +152,9 @@ class StorageProvider(Protocol):
                       owner_user_id: UUID, body: bytes) -> StoredUpload:
         """Store bytes server-side; return the private key."""
 
+    def health_check(self) -> StorageHealth:
+        """Write/read/delete a tiny test object (admin diagnostic)."""
+
 
 class PresignClient(Protocol):
     """The one boto3 S3-client method this module needs.
@@ -129,6 +168,10 @@ class PresignClient(Protocol):
     ) -> str: ...
 
     def put_object(self, **kwargs) -> dict: ...
+
+    def get_object(self, **kwargs) -> dict: ...
+
+    def delete_object(self, **kwargs) -> dict: ...
 
 
 class UnconfiguredStorage:
@@ -149,6 +192,12 @@ class UnconfiguredStorage:
     def upload_object(self, **_kwargs) -> StoredUpload:
         raise StorageNotConfigured(
             "Photo/document upload is not configured yet — "
+            "no private storage provider is set up."
+        )
+
+    def health_check(self) -> StorageHealth:
+        raise StorageNotConfigured(
+            "Storage is not configured yet — "
             "no private storage provider is set up."
         )
 
@@ -251,12 +300,14 @@ class S3CompatibleStorage:
                 client_method, Params=params, ExpiresIn=self._ttl
             )
         except Exception as exc:
-            # Never surface provider/SDK error text: it can carry
-            # endpoint or credential detail. Log the type only.
-            logger.warning("Storage presign failed (%s).", type(exc).__name__)
+            code, message, status = _provider_error(exc)
+            logger.warning(
+                "Storage presign failed provider_code=%s status=%s message=%s",
+                code, status, message)
             raise StoragePresignFailed(
-                "Could not create a private storage URL. Please retry."
-            ) from None
+                "Could not create a private storage URL. Please retry.",
+                provider_code=code, provider_message=message or None,
+                provider_status=status) from None
 
     def presign_upload(
         self, *, purpose: str, filename: str, mime_type: str, owner_user_id: UUID
@@ -299,11 +350,58 @@ class S3CompatibleStorage:
                 Bucket=self._bucket, Key=storage_key, Body=body,
                 ContentType=normalised, ContentLength=len(body))
         except Exception as exc:
-            logger.warning("Storage upload rejected (%s).", type(exc).__name__)
+            code, message, status = _provider_error(exc)
+            logger.warning(
+                "Storage upload rejected bucket=%s provider_code=%s "
+                "status=%s message=%s",
+                self._bucket, code, status, message)
             raise StorageUploadRejected(
                 "Storage rejected the upload. Please retry; "
-                "if it persists, contact support.") from None
+                "if it persists, contact support.",
+                provider_code=code, provider_message=message or None,
+                provider_status=status) from None
         return StoredUpload(storage_key, normalised, len(body))
+
+    def health_check(self) -> StorageHealth:
+        """Write/read/delete a tiny object; exact provider code on failure."""
+        key = f"healthcheck/{uuid4()}.txt"
+        body = b"yenkopa-storage-health"
+        wrote = read = deleted = False
+        try:
+            self._client.put_object(
+                Bucket=self._bucket, Key=key, Body=body,
+                ContentType="text/plain", ContentLength=len(body))
+            wrote = True
+            got = self._client.get_object(Bucket=self._bucket, Key=key)
+            read = got["Body"].read() == body
+            if not read:
+                raise StorageUploadRejected(
+                    "Storage health check read back different bytes.",
+                    provider_code="HEALTH_READ_MISMATCH")
+        except StorageError:
+            raise
+        except Exception as exc:
+            code, message, status = _provider_error(exc)
+            logger.warning(
+                "Storage health check failed bucket=%s wrote=%s read=%s "
+                "provider_code=%s status=%s message=%s",
+                self._bucket, wrote, read, code, status, message)
+            raise StorageUploadRejected(
+                "Storage health check failed.",
+                provider_code=code, provider_message=message or None,
+                provider_status=status) from None
+        finally:
+            if wrote:
+                try:
+                    self._client.delete_object(Bucket=self._bucket, Key=key)
+                    deleted = True
+                except Exception as exc:  # cleanup best-effort, logged
+                    code, message, status = _provider_error(exc)
+                    logger.warning(
+                        "Storage health cleanup failed bucket=%s "
+                        "provider_code=%s status=%s message=%s",
+                        self._bucket, code, status, message)
+        return StorageHealth(True, self._bucket, wrote, read, deleted)
 
     def presign_download(self, *, storage_key: str) -> PresignedDownload:
         key = _validate_storage_key(storage_key)

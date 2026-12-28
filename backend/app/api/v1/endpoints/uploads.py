@@ -15,11 +15,26 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.database import get_db
-from app.modules.identity.dependencies import get_current_user
+from app.modules.identity.dependencies import (
+    PERMISSION_DELIVERIES_OPS,
+    get_current_user,
+    require_permission,
+)
 from app.modules.identity.models import User
 from app.modules.storage import StorageError, get_storage_provider
 
 router = APIRouter(prefix="/uploads", tags=["uploads"])
+
+
+def _storage_http_error(error: StorageError) -> HTTPException:
+    detail: dict = {"code": error.code, "detail": str(error)}
+    if error.provider_code:
+        detail["provider_code"] = error.provider_code
+    if error.provider_message:
+        detail["provider_message"] = error.provider_message
+    if error.provider_status:
+        detail["provider_status"] = error.provider_status
+    return HTTPException(status_code=error.status_code, detail=detail)
 
 
 class PresignUploadRequest(BaseModel):
@@ -54,10 +69,7 @@ def presign_upload(
             owner_user_id=current_user.id,
         )
     except StorageError as error:
-        raise HTTPException(
-            status_code=error.status_code,
-            detail={"code": error.code, "detail": str(error)},
-        ) from error
+        raise _storage_http_error(error) from error
     return PresignUploadResponse(
         storage_key=presigned.storage_key,
         upload_url=presigned.upload_url,
@@ -103,9 +115,30 @@ async def upload_file(
             mime_type=file.content_type or "", owner_user_id=current_user.id,
             body=bytes(body))
     except StorageError as error:
-        raise HTTPException(
-            status_code=error.status_code,
-            detail={"code": error.code, "detail": str(error)}) from error
+        raise _storage_http_error(error) from error
     return UploadResponse(storage_key=stored.storage_key,
                           mime_type=stored.mime_type,
                           size_bytes=stored.size_bytes)
+
+
+class StorageHealthResponse(BaseModel):
+    ok: bool
+    bucket: str
+    wrote: bool
+    read: bool
+    deleted: bool
+
+
+@router.post("/admin/storage-health", response_model=StorageHealthResponse)
+def storage_health(
+    _admin: User = Depends(require_permission(PERMISSION_DELIVERIES_OPS)),
+) -> StorageHealthResponse:
+    """Admin-only: write/read/delete a tiny object, exact provider code."""
+    provider = get_storage_provider(get_settings())
+    try:
+        health = provider.health_check()
+    except StorageError as error:
+        raise _storage_http_error(error) from error
+    return StorageHealthResponse(
+        ok=health.ok, bucket=health.bucket, wrote=health.wrote,
+        read=health.read, deleted=health.deleted)
