@@ -338,3 +338,19 @@ def test_tracking_coords_and_current_job(db, client) -> None:
     missing = client.get("/api/v1/riders/me/current-job")
     assert missing.status_code == 404
     assert missing.json()["detail"]["code"] == "NO_CURRENT_JOB"
+
+
+def test_storage_health_admin_only(db, client) -> None:
+    plain = _user(db)
+    _act_as(plain)
+    denied = client.post("/api/v1/uploads/admin/storage-health")
+    assert denied.status_code == 403
+
+    admin = _user(db)
+    _grant(db, admin, "deliveries.ops")
+    db.commit()
+    _act_as(admin)
+    response = client.post("/api/v1/uploads/admin/storage-health")
+    # No provider configured in tests: fail closed, named code.
+    assert response.status_code == 501
+    assert response.json()["detail"]["code"] == "STORAGE_NOT_CONFIGURED"

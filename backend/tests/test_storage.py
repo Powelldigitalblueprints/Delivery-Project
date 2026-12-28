@@ -406,3 +406,55 @@ def test_upload_object_validates_mime_size_and_empty() -> None:
     with pytest.raises(StorageError):
         storage.upload_object(purpose="PROOF_PHOTO", filename="x.jpg",
             mime_type="image/jpeg", owner_user_id=OWNER, body=b"")
+
+
+class _ProviderError(Exception):
+    response = {"Error": {"Code": "AccessDenied",
+                          "Message": "Access Denied"},
+                "ResponseMetadata": {"HTTPStatusCode": 403}}
+
+
+class _HealthClient(FakePresignClient):
+    def __init__(self, *, fail_put=False):
+        super().__init__()
+        self.objects = {}
+        self.fail_put = fail_put
+
+    def put_object(self, **kwargs):
+        if self.fail_put:
+            raise _ProviderError()
+        self.objects[kwargs["Key"]] = kwargs["Body"]
+        return {}
+
+    def get_object(self, **kwargs):
+        import io
+        return {"Body": io.BytesIO(self.objects[kwargs["Key"]])}
+
+    def delete_object(self, **kwargs):
+        self.objects.pop(kwargs["Key"], None)
+        return {}
+
+
+def test_health_check_write_read_delete() -> None:
+    client = _HealthClient()
+    health = make_storage(client).health_check()
+    assert health.ok and health.wrote and health.read and health.deleted
+    assert client.objects == {}
+
+
+def test_health_check_returns_provider_code() -> None:
+    with pytest.raises(StorageUploadRejected) as caught:
+        make_storage(_HealthClient(fail_put=True)).health_check()
+    assert caught.value.provider_code == "AccessDenied"
+    assert caught.value.provider_status == 403
+
+
+def test_upload_rejected_carries_provider_code(caplog) -> None:
+    with caplog.at_level(logging.WARNING):
+        with pytest.raises(StorageUploadRejected) as caught:
+            make_storage(_HealthClient(fail_put=True)).upload_object(
+                purpose="RIDER_DOCUMENT", filename="id.pdf",
+                mime_type="application/pdf", owner_user_id=OWNER, body=b"x")
+    assert caught.value.provider_code == "AccessDenied"
+    assert "provider_code=AccessDenied" in caplog.text
+    assert SECRET not in caplog.text
