@@ -64,6 +64,13 @@ services:
         value: '["https://yenkopa.com","https://www.yenkopa.com","https://yenkopa.app"]'
       - key: TRACKING_SHARE_BASE_URL
         value: https://yenkopa.com
+      # P1 hardening: no public API docs on the deployed service, and
+      # per-IP rate limiting keyed on the real client IP Render
+      # appends to X-Forwarded-For (single trusted proxy).
+      - key: ENABLE_API_DOCS
+        value: "false"
+      - key: RATE_LIMIT_TRUST_PROXY_HEADERS
+        value: "true"
       # --- secrets: Abdul enters these himself, never in git/chat ---
       - key: JWT_SECRET_KEY
         sync: false

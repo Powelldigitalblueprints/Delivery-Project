@@ -29,6 +29,33 @@ class Settings(BaseSettings):
     cors_origins: list[str] = ["http://localhost:3000", "http://localhost:5173"]
     log_level: str = "INFO"
 
+    # Public API docs (Swagger UI / ReDoc / OpenAPI schema). Unset =
+    # on only in development/test, OFF in staging/production so the
+    # deployed API does not publish its full surface. Set
+    # ENABLE_API_DOCS=true/false to force either way.
+    enable_api_docs: bool | None = None
+
+    # Per-IP rate limiting on the sensitive surfaces (login/OTP,
+    # recipient tracking, uploads); see app.core.middleware. In-process
+    # counters suit the single-instance pilot. Defaults are generous
+    # (shared/carrier NATs) and every value is env-tunable;
+    # RATE_LIMIT_ENABLED=false is the emergency off switch.
+    # RATE_LIMIT_TRUST_PROXY_HEADERS=true only behind a proxy that
+    # appends X-Forwarded-For (Render); never when directly exposed,
+    # or clients could spoof their bucket key.
+    rate_limit_enabled: bool = True
+    rate_limit_window_seconds: int = 60
+    rate_limit_auth_max_requests: int = 60
+    rate_limit_tracking_max_requests: int = 300
+    rate_limit_uploads_max_requests: int = 120
+    rate_limit_trust_proxy_headers: bool = False
+
+    @property
+    def api_docs_enabled(self) -> bool:
+        if self.enable_api_docs is not None:
+            return self.enable_api_docs
+        return self.app_env in {"development", "test"}
+
     # Courier pricing (slice 3). Defaults are Abdul's aggressive set of
     # 2026-12-23; every quote snapshots the values it used, so changing
     # these never reprices an existing quote or order. Money is pesewas.
@@ -81,8 +108,10 @@ class Settings(BaseSettings):
     tracking_location_stale_seconds: int = 120
     tracking_eta_speed_kmh: float = 25.0
     tracking_ws_poll_seconds: float = 5.0
-    # Public base for share links in SMS, e.g. https://track.example.com
-    # (link becomes {base}/track/{token}); unset = token only, no URL.
+    # Public base for share links in SMS, e.g. https://yenkopa.com
+    # (link becomes {base}/t/{token}, the FRONTEND tracking route;
+    # the API polling route stays /api/v1/track/{token}).
+    # Unset = token only, no URL.
     tracking_share_base_url: str | None = None
 
     # Private object storage (rider documents / proof photos).
@@ -238,6 +267,18 @@ class Settings(BaseSettings):
     def validate_otp_cooldown(cls, value: int) -> int:
         if value < 0:
             raise ValueError("OTP cooldown cannot be negative")
+        return value
+
+    @field_validator(
+        "rate_limit_window_seconds",
+        "rate_limit_auth_max_requests",
+        "rate_limit_tracking_max_requests",
+        "rate_limit_uploads_max_requests",
+    )
+    @classmethod
+    def validate_rate_limit_settings(cls, value: int, info) -> int:
+        if value < 1:
+            raise ValueError(f"{info.field_name.upper()} must be positive")
         return value
 
 

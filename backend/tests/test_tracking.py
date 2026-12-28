@@ -231,8 +231,9 @@ def _locate(
 def test_confirm_creates_hashed_link_and_sms_carries_url(db: Session) -> None:
     _sender, result, _task = _order(db, sms=True)
     assert result.tracking_token
+    # Frontend route /t/:token (App.tsx), NOT the API's /track/{token}.
     assert result.tracking_url == (
-        f"https://track.example.com/track/{result.tracking_token}"
+        f"https://track.example.com/t/{result.tracking_token}"
     )
     link = db.scalar(select(TrackingShareLink))
     assert link.token_hash == hash_token(result.tracking_token)
