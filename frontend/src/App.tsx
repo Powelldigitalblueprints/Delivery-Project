@@ -17,8 +17,11 @@ const SenderTrackingPage = lazy(() =>
 import OrdersPage from "./pages/OrdersPage";
 import PaymentReturnPage from "./pages/PaymentReturnPage";
 const AdminPage = lazy(() => import("./pages/AdminPage"));
-import RiderPage from "./pages/RiderPage";
-import MerchantPage from "./pages/MerchantPage";
+// Rider and merchant are heavy role workspaces only opened by signed-in
+// users; lazy-load them like admin/book so the public home/auth shell
+// does not carry them in the initial bundle (P3 bundle split).
+const RiderPage = lazy(() => import("./pages/RiderPage"));
+const MerchantPage = lazy(() => import("./pages/MerchantPage"));
 import AdminRoute from "./components/AdminRoute";
 import { NotFoundPage, PrivacyPage, RefundPage, SupportPage, TermsPage } from "./pages/TrustPages";
 
@@ -79,7 +82,7 @@ function HomePage() {
           <Link className="btn" to="/track">Track a Delivery</Link></div></section>
 
       <section className="home-section"><div className="home-section-heading"><h2>Business Delivery Solutions</h2>
-        <p>Sellers can send single deliveries today with COD collection. Bulk tools are coming soon — we will not advertise them until they work.</p></div>
+        <p>Sellers can send single deliveries today with COD collection. Approved merchants can also price up to 20 deliveries at once with bulk quotes in the business workspace — quotes only, each delivery is still booked one at a time.</p></div>
         <Link className="btn ghost" to="/merchant">Business workspace</Link></section>
 
       <section className="home-section"><div className="home-section-heading"><h2>Frequently Asked Questions</h2></div>
@@ -118,8 +121,8 @@ export default function App() {
         <Route path="/track/:token" element={
           <Suspense fallback={<main className="wrap"><p className="hint">Loading tracking…</p></main>}>
             <TrackingPage /></Suspense>} />
-        <Route path="/merchant" element={<RequireAuth><MerchantPage /></RequireAuth>} />
-        <Route path="/rider" element={<RequireAuth><RiderPage /></RequireAuth>} />
+        <Route path="/merchant" element={<RequireAuth><Suspense fallback={<main className="wrap"><p className="hint">Loading business workspace…</p></main>}><MerchantPage /></Suspense></RequireAuth>} />
+        <Route path="/rider" element={<RequireAuth><Suspense fallback={<main className="wrap"><p className="hint">Loading rider workspace…</p></main>}><RiderPage /></Suspense></RequireAuth>} />
         <Route path="/admin" element={<AdminRoute><Suspense fallback={<main className="wrap"><p className="hint">Loading admin…</p></main>}><AdminPage /></Suspense></AdminRoute>} />
         <Route path="/support" element={<SupportPage />} />
         <Route path="/terms" element={<TermsPage />} />
