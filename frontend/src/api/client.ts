@@ -19,7 +19,10 @@ export const setAccessToken = (t: string | null) => {
 export class ApiError extends Error {
   /** Stable backend machine code, e.g. CODE_LOCKED, OFFER_EXPIRED. */
   constructor(public status: number, message: string,
-    public code: string | null = null) { super(message); }
+    public code: string | null = null,
+    public providerCode: string | null = null,
+    public providerMessage: string | null = null,
+    public providerStatus: number | null = null) { super(message); }
 }
 
 export const newIdempotencyKey = (): string =>
@@ -44,16 +47,33 @@ export function createLiveApi(baseUrl: string): YenkoPaApi {
     if (!res.ok) {
       let detail = `Request failed (${res.status}).`;
       let code: string | null = null;
+      let providerCode: string | null = null;
+      let providerMessage: string | null = null;
+      let providerStatus: number | null = null;
       try {
         const body = await res.json();
         detail = typeof body?.detail === "string" ? body.detail
           : body?.detail?.detail ?? detail;
         code = typeof body?.detail?.code === "string" ? body.detail.code : null;
+        providerCode = typeof body?.detail?.provider_code === "string"
+          ? body.detail.provider_code : null;
+        providerMessage = typeof body?.detail?.provider_message === "string"
+          ? body.detail.provider_message : null;
+        providerStatus = typeof body?.detail?.provider_status === "number"
+          ? body.detail.provider_status : null;
+        // Storage diagnostics must reach the screen, not just the
+        // network tab: append provider code/message to the message
+        // every page renders via errMsg().
+        if (providerCode) {
+          detail += ` (provider_code: ${providerCode}`
+            + (providerMessage ? ` — ${providerMessage}` : "")
+            + (providerStatus ? `, HTTP ${providerStatus}` : "") + ")";
+        }
       } catch { /* keep default */ }
       // Expired/rejected session: drop the stale token so the header and
       // pages stop pretending the user is signed in.
       if (res.status === 401) setAccessToken(null);
-      throw new ApiError(res.status, detail, code);
+      throw new ApiError(res.status, detail, code, providerCode, providerMessage, providerStatus);
     }
     return (await res.json()) as T;
   }
