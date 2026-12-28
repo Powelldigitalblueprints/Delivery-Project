@@ -130,6 +130,9 @@ class RiderProfileResponse(BaseModel):
     reviewed_at: datetime | None
     created_at: datetime
     updated_at: datetime
+    # Sender ratings aggregate; average None until first rating.
+    rating_average: float | None = None
+    rating_count: int = 0
 
 
 class RiderVehicleResponse(BaseModel):

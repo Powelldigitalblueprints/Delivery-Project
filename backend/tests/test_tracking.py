@@ -30,6 +30,7 @@ from app.modules.identity.notifications import (
     NotificationOutbox,
     decrypt_notification,
 )
+from app.modules.jobs.models import DeliveryRating
 from app.modules.riders.models import RiderProfile, RiderVehicle
 from app.modules.tracking.models import TrackingShareLink
 from app.modules.tracking.service import (
@@ -71,6 +72,7 @@ def db() -> Generator[Session, None, None]:
         NotificationOutbox.__table__,
         RiderAvailability.__table__,
         TrackingShareLink.__table__,
+        DeliveryRating.__table__,
     ]
     Base.metadata.create_all(engine, tables=tables)
     session = sessionmaker(bind=engine, expire_on_commit=False)()

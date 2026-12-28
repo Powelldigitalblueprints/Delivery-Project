@@ -6,7 +6,8 @@ v1, no phone numbers exchanged, no PIN in any template. Only the
 sender (order owner) and the assigned rider may send, only while the
 delivery is live, and the same template cannot repeat on one task
 inside the cooldown (anti-spam). Rating is the sender's one 1-5 star
-rating after delivery/return.
+rating after delivery (DELIVERED only); re-rating updates the
+same row (idempotent create-or-update, one rating per delivery).
 
 Callers own the transaction: flush, never commit.
 """
@@ -15,7 +16,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.modules.courier.models import CourierOrder, CourierQuote
@@ -214,23 +215,30 @@ def rate_delivery(
     comment: str | None = None,
     now: datetime | None = None,
 ) -> DeliveryRating:
-    """The sender's one rating, after delivery or return."""
+    """The sender's one rating, after DELIVERED only.
+
+    Idempotent create-or-update: rating again updates stars/comment on
+    the same row, so there is never more than one rating per delivery.
+    """
     now = now or datetime.now(UTC)
     role, task, order, _quote = caller_role(db, task_id=task_id, user=user)
     if role != "SENDER":
         raise CommsError("Only the sender can rate a delivery")
-    if task.status not in (
-        DeliveryStatus.DELIVERED.value,
-        DeliveryStatus.RETURNED.value,
-    ):
-        raise CommsError("A delivery can be rated once delivered or returned")
+    if task.status != DeliveryStatus.DELIVERED.value:
+        raise CommsError("A delivery can be rated once it is delivered")
     if not 1 <= stars <= 5:
         raise CommsError("Stars must be between 1 and 5")
+    cleaned = comment.strip() if comment and comment.strip() else None
     existing = db.scalar(
         select(DeliveryRating).where(DeliveryRating.task_id == task.id)
     )
     if existing is not None:
-        raise CommsError("This delivery has already been rated")
+        if existing.sender_user_id != user.id:
+            raise CommsError("Only the sender can rate a delivery")
+        existing.stars = stars
+        existing.comment = cleaned
+        db.flush()
+        return existing
     rating = DeliveryRating(
         id=uuid4(),
         task_id=task.id,
@@ -238,9 +246,45 @@ def rate_delivery(
         rider_id=task.assigned_rider_id,
         sender_user_id=user.id,
         stars=stars,
-        comment=comment.strip() if comment and comment.strip() else None,
+        comment=cleaned,
         created_at=now,
     )
     db.add(rating)
     db.flush()
     return rating
+
+
+def get_own_rating(
+    db: Session, *, task_id: UUID, user: User
+) -> DeliveryRating | None:
+    """The sender's rating for a delivery, or None if not yet rated."""
+    role, task, _order, _quote = caller_role(db, task_id=task_id, user=user)
+    if role != "SENDER":
+        raise CommsError("Only the sender can rate a delivery")
+    return db.scalar(
+        select(DeliveryRating).where(
+            DeliveryRating.task_id == task.id,
+            DeliveryRating.sender_user_id == user.id,
+        )
+    )
+
+
+def rider_rating_aggregate(
+    db: Session, rider_id: UUID | None
+) -> tuple[float | None, int]:
+    """(average stars rounded to 2dp, rating count) for a rider.
+
+    Average is None when the rider has no ratings yet — never invent
+    a score. Ratings snapshot the rider at delivery time, so this is
+    the rider who actually carried each rated parcel.
+    """
+    if rider_id is None:
+        return None, 0
+    average, count = db.execute(
+        select(func.avg(DeliveryRating.stars), func.count(DeliveryRating.id))
+        .where(DeliveryRating.rider_id == rider_id)
+    ).one()
+    count = int(count or 0)
+    if not count or average is None:
+        return None, 0
+    return round(float(average), 2), count

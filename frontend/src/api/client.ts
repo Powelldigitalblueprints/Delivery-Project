@@ -228,6 +228,11 @@ export function createLiveApi(baseUrl: string): YenkoPaApi {
     async uploadClaimEvidence(file) {
       return uploadViaProxy(file, "CLAIM_EVIDENCE");
     },
+    getRating: (taskId) =>
+      call(`/deliveries/${encodeURIComponent(taskId)}/rating`),
+    rateDelivery: (taskId, stars, comment) =>
+      post(`/deliveries/${encodeURIComponent(taskId)}/rating`,
+        { stars, comment: comment ?? null }),
     getTracking: (token) => call(`/track/${encodeURIComponent(token)}`),
     getSenderTracking: (orderId) =>
       call(`/courier/orders/${encodeURIComponent(orderId)}/tracking`),

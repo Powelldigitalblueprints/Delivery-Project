@@ -18,10 +18,13 @@ from app.modules.identity.models import User
 from app.modules.jobs.comms import (
     CommsError,
     caller_role,
+    get_own_rating,
     rate_delivery,
+    rider_rating_aggregate,
     send_canned_message,
     templates_for,
 )
+from app.modules.jobs.models import DeliveryRating
 
 router = APIRouter(tags=["messages"])
 
@@ -59,6 +62,9 @@ class RatingResponse(BaseModel):
     stars: int
     comment: str | None
     created_at: datetime
+    # Rider aggregate after this rating (average None = no ratings).
+    rider_rating_average: float | None = None
+    rider_rating_count: int = 0
 
 
 def _raise(error: CommsError) -> HTTPException:
@@ -129,10 +135,42 @@ def send_canned(
     )
 
 
+def _rating_response(db: Session, rating: DeliveryRating) -> RatingResponse:
+    average, count = rider_rating_aggregate(db, rating.rider_id)
+    return RatingResponse(
+        id=rating.id,
+        task_id=rating.task_id,
+        order_id=rating.order_id,
+        rider_id=rating.rider_id,
+        stars=rating.stars,
+        comment=rating.comment,
+        created_at=rating.created_at,
+        rider_rating_average=average,
+        rider_rating_count=count,
+    )
+
+
+@router.get(
+    "/deliveries/{task_id}/rating",
+    response_model=RatingResponse | None,
+)
+def read_rating(
+    task_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> RatingResponse | None:
+    """Sender's own rating for this delivery, or null if not rated."""
+    try:
+        rating = get_own_rating(db, task_id=task_id, user=current_user)
+    except CommsError as error:
+        db.rollback()
+        raise _raise(error) from error
+    return _rating_response(db, rating) if rating is not None else None
+
+
 @router.post(
     "/deliveries/{task_id}/rating",
     response_model=RatingResponse,
-    status_code=status.HTTP_201_CREATED,
 )
 def rate(
     task_id: UUID,
@@ -140,6 +178,7 @@ def rate(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> RatingResponse:
+    """Rate the rider 1-5 after DELIVERED; re-rating updates in place."""
     try:
         rating = rate_delivery(
             db,
@@ -153,12 +192,4 @@ def rate(
         raise _raise(error) from error
     db.commit()
     db.refresh(rating)
-    return RatingResponse(
-        id=rating.id,
-        task_id=rating.task_id,
-        order_id=rating.order_id,
-        rider_id=rating.rider_id,
-        stars=rating.stars,
-        comment=rating.comment,
-        created_at=rating.created_at,
-    )
+    return _rating_response(db, rating)

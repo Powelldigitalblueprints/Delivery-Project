@@ -83,7 +83,8 @@ export interface RecipientTrackingResponse {
   reference: string; status: string; is_terminal: boolean;
   dropoff_area: string; dropoff_city: string;
   rider: { first_name: string; vehicle_type: string | null;
-    vehicle_colour: string | null; vehicle_registration: string | null } | null;
+    vehicle_colour: string | null; vehicle_registration: string | null;
+    rating_average?: number | null; rating_count?: number } | null;
   position: { latitude: number; longitude: number; accuracy_m: number | null;
     recorded_at: string; age_seconds: number; is_stale: boolean } | null;
   eta_minutes: number | null; eta_target: string | null;
@@ -124,6 +125,16 @@ export interface RiderProfileResponse {
   emergency_contact_phone_e164: string; status: string;
   rejection_reason: string | null; reviewed_at: string | null;
   created_at: string; updated_at: string;
+  /** Sender ratings aggregate; average null until first rating. */
+  rating_average?: number | null; rating_count?: number;
+}
+/** POST/GET /deliveries/{task_id}/rating — sender, DELIVERED only,
+ *  one rating per delivery; re-rating updates the same row. */
+export interface RatingResponse {
+  id: string; task_id: string; order_id: string;
+  rider_id: string | null; stars: number; comment: string | null;
+  created_at: string;
+  rider_rating_average: number | null; rider_rating_count: number;
 }
 export interface RiderApplicationCreate {
   first_name: string; last_name: string; date_of_birth: string;
@@ -279,6 +290,11 @@ export interface YenkoPaApi extends AdminApi {
   listMyClaims(orderId: string): Promise<ClaimResponse[]>;
   fileClaim(orderId: string, payload: { claim_type: "DAMAGE" | "LOSS"; description: string; claimed_amount_pesewas: number; evidence_photo_keys: string[] }): Promise<ClaimResponse>;
   uploadClaimEvidence(file: File): Promise<string>;
+  /** Sender's own rating for a delivery, or null if not rated yet. */
+  getRating(taskId: string): Promise<RatingResponse | null>;
+  /** Rate/update the rider 1-5 stars after DELIVERED. */
+  rateDelivery(taskId: string, stars: number,
+    comment?: string | null): Promise<RatingResponse>;
   getTracking(token: string): Promise<RecipientTrackingResponse>;
   getSenderTracking(orderId: string): Promise<SenderTrackingResponse>;
   setAvailability(isOnline: boolean): Promise<AvailabilityResponse>;

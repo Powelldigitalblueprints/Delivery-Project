@@ -1,4 +1,5 @@
 import { Suspense, lazy, useEffect, useRef, useState } from "react";
+import { formatRatingAggregate } from "../lib/rating";
 import { useParams } from "react-router-dom";
 import {
   api, API_BASE_URL, API_MODE, type RecipientTrackingResponse,
@@ -176,6 +177,8 @@ function TrackingScreen({ load, shareToken, audience }: {
           {data.rider.vehicle_colour && <> · {data.rider.vehicle_colour}</>}
           {data.rider.vehicle_type && <> {data.rider.vehicle_type}</>}</p>
         {data.rider.vehicle_registration && <p className="plate">{data.rider.vehicle_registration}</p>}
+        {formatRatingAggregate(data.rider.rating_average, data.rider.rating_count) &&
+          <p className="hint">Rider rating {formatRatingAggregate(data.rider.rating_average, data.rider.rating_count)}</p>}
         {data.position && <p className="hint">
           Last location update {formatAge(age)}
           {stale && " (signal delayed — rider may still be moving)"}.</p>}

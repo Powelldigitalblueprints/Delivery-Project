@@ -1,4 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
+import { formatRatingAggregate } from "../lib/rating";
 import {
   api, ApiError, type EarningsHistoryEntry, type JobResponse,
   type OfferResponse, type RiderDocumentResponse, type RiderDocumentType,
@@ -338,7 +339,7 @@ export default function RiderPage() {
                   : "Online — NOT receiving offers")
               : "Offline"}</strong>
             <div className="hint">
-              {profile ? `${profile.first_name} ${profile.last_name} · ${profile.status}`
+              {profile ? `${profile.first_name} ${profile.last_name} · ${profile.status}${formatRatingAggregate(profile.rating_average, profile.rating_count) ? ` · ${formatRatingAggregate(profile.rating_average, profile.rating_count)}` : ""}`
                 : "Rider profile loading…"}
               {profile && profile.status !== "APPROVED" &&
                 " — dispatch needs APPROVED + active vehicle + fresh location."}
