@@ -10,6 +10,7 @@ from app.core.database import get_db
 from app.modules.identity.dependencies import get_current_user
 from app.modules.identity.models import User
 from app.modules.identity.phone_numbers import InvalidPhoneNumber, normalize_ghana_mobile_number
+from app.modules.jobs.comms import rider_rating_aggregate
 from app.modules.riders.models import RiderDocument, RiderProfile, RiderVehicle
 from app.modules.riders.schemas import (
     RiderApplicationCreate,
@@ -73,7 +74,12 @@ def get_my_rider_profile(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> RiderProfileResponse:
-    return RiderProfileResponse.model_validate(_owned_rider(db, current_user.id))
+    rider = _owned_rider(db, current_user.id)
+    response = RiderProfileResponse.model_validate(rider)
+    response.rating_average, response.rating_count = rider_rating_aggregate(
+        db, rider.id
+    )
+    return response
 
 
 @router.post(

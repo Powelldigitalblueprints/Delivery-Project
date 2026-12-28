@@ -42,6 +42,7 @@ from app.modules.deliveries.state_machine import (
 from app.modules.dispatch.models import RiderAvailability
 from app.modules.identity.models import User
 from app.modules.identity.notifications import enqueue_sms
+from app.modules.jobs.comms import rider_rating_aggregate
 from app.modules.riders.models import RiderProfile, RiderVehicle
 from app.modules.tracking.models import TrackingShareLink
 from app.modules.tracking.schemas import (
@@ -312,11 +313,14 @@ def _rider_view(db: Session, task: DeliveryTask) -> TrackingRider | None:
         .order_by(RiderVehicle.is_active.desc(), RiderVehicle.updated_at.desc())
         .limit(1)
     )
+    average, count = rider_rating_aggregate(db, rider.id)
     return TrackingRider(
         first_name=rider.first_name,
         vehicle_type=vehicle.vehicle_type if vehicle else None,
         vehicle_colour=vehicle.colour if vehicle else None,
         vehicle_registration=vehicle.registration_number if vehicle else None,
+        rating_average=average,
+        rating_count=count,
     )
 
 

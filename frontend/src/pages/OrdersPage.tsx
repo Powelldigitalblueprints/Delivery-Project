@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { api, type CodeReissueResponse, type CourierOrderResponse } from "../api";
+import { api, type CodeReissueResponse, type CourierOrderResponse, type RatingResponse } from "../api";
+import { canRateOrder, formatRatingAggregate, RATING_STARS } from "../lib/rating";
 import { ghs } from "../lib/pricing";
 import { bucketCounts, orderBucket } from "../lib/customer";
 import { EmptyState, KpiCard, Skeleton, StatusBadge } from "../components/ui";
@@ -31,6 +32,11 @@ export default function OrdersPage() {
   const [claimFile, setClaimFile] = useState<File | null>(null);
   const [claimBusy, setClaimBusy] = useState(false);
   const [notice, setNotice] = useState("");
+  const [ratings, setRatings] = useState<Record<string, RatingResponse | null>>({});
+  const [rateFor, setRateFor] = useState("");
+  const [stars, setStars] = useState(5);
+  const [rateComment, setRateComment] = useState("");
+  const [rateBusy, setRateBusy] = useState(false);
   const cancel = (ord: CourierOrderResponse) => {
     if (!window.confirm(`Cancel delivery ${ord.reference}? A cancel fee may apply if a rider is already on the way.`)) return;
     setCancelling(ord.id); setError("");
@@ -66,9 +72,33 @@ export default function OrdersPage() {
   };
   useEffect(() => { api.me().then((m) => { setNeedsName(!m.display_name); setDisplayName(m.display_name ?? ""); }).catch(() => {}); }, []);
   useEffect(() => {
-    api.listOrders().then(setOrders)
-      .catch((e) => setError(e instanceof Error ? e.message : "Could not load orders."));
+    api.listOrders().then((list) => {
+      setOrders(list);
+      // Preload the sender's rating for each delivered order.
+      list.filter((o) => canRateOrder(o.status)).forEach((o) => {
+        api.getRating(o.delivery_task_id)
+          .then((r) => setRatings((prev) => ({ ...prev, [o.id]: r })))
+          .catch(() => {});
+      });
+    }).catch((e) => setError(e instanceof Error ? e.message : "Could not load orders."));
   }, []);
+  const openRating = (o: CourierOrderResponse) => {
+    const existing = ratings[o.id];
+    setStars(existing?.stars ?? 5);
+    setRateComment(existing?.comment ?? "");
+    setRateFor(o.id);
+  };
+  const submitRating = async (o: CourierOrderResponse) => {
+    setRateBusy(true); setError("");
+    try {
+      const rating = await api.rateDelivery(o.delivery_task_id, stars,
+        rateComment.trim() || null);
+      setRatings((prev) => ({ ...prev, [o.id]: rating }));
+      setNotice(`Thanks — you rated your rider ${rating.stars} star${rating.stars === 1 ? "" : "s"} for ${o.reference}.`);
+      setRateFor("");
+    } catch (e) { setError(e instanceof Error ? e.message : "Could not save rating."); }
+    finally { setRateBusy(false); }
+  };
   return (
     <main className="wrap">
       <h1>{displayName ? `Welcome, ${displayName.split(" ")[0]}` : "My orders"}</h1>
@@ -123,6 +153,33 @@ export default function OrdersPage() {
               <button className="btn ghost" disabled={cancelling === o.id}
                 onClick={() => cancel(o)}>
                 {cancelling === o.id ? "Cancelling…" : "Cancel delivery"}</button></p>)}
+          {canRateOrder(o.status) && rateFor !== o.id && (
+            <p>{ratings[o.id]
+              ? <>Your rating: <strong>{"★".repeat(ratings[o.id]!.stars)}{"☆".repeat(5 - ratings[o.id]!.stars)}</strong>
+                  {formatRatingAggregate(ratings[o.id]!.rider_rating_average, ratings[o.id]!.rider_rating_count)
+                    && <> · Rider {formatRatingAggregate(ratings[o.id]!.rider_rating_average, ratings[o.id]!.rider_rating_count)}</>}
+                  {" "}<button className="btn ghost" onClick={() => openRating(o)}>Update rating</button></>
+              : <button className="btn ghost" onClick={() => openRating(o)}>
+                  Rate your rider</button>}</p>)}
+          {canRateOrder(o.status) && rateFor === o.id && (
+            <div className="card">
+              <strong>Rate your rider — {o.reference}</strong>
+              <p className="hint">One rating per delivery. You can update it later.</p>
+              <p role="radiogroup" aria-label="Stars">
+                {RATING_STARS.map((n) => (
+                  <button key={n} type="button" role="radio" aria-checked={stars === n}
+                    aria-label={`${n} star${n === 1 ? "" : "s"}`}
+                    className="btn ghost" onClick={() => setStars(n)}>
+                    {n <= stars ? "★" : "☆"}</button>))}
+              </p>
+              <label>Comment (optional)
+                <textarea value={rateComment} rows={2} maxLength={1000}
+                  onChange={(e) => setRateComment(e.target.value)} /></label>
+              <p><button className="btn" disabled={rateBusy}
+                onClick={() => submitRating(o)}>
+                {rateBusy ? "Saving…" : "Save rating"}</button>{" "}
+                <button className="btn ghost" onClick={() => setRateFor("")}>Close</button></p>
+            </div>)}
           {["DELIVERED", "RETURNED"].includes(o.status) && claimFor !== o.id && (
             <p><button className="btn ghost" onClick={() => setClaimFor(o.id)}>
               Parcel damaged or lost? File a claim</button></p>)}

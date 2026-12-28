@@ -895,8 +895,10 @@ def test_rating_once_after_delivery_by_sender(db: Session) -> None:
         db, task_id=task.id, user=sender, stars=5, comment="Fast", now=NOW
     )
     assert rating.rider_id == rider.id
-    with pytest.raises(CommsError):
-        rate_delivery(db, task_id=task.id, user=sender, stars=1, now=NOW)
+    # Re-rating updates the same row (one rating per delivery).
+    updated = rate_delivery(db, task_id=task.id, user=sender, stars=4, now=NOW)
+    assert updated.id == rating.id
+    assert updated.stars == 4
 
 
 # --- API: permissions, audit, end-to-end ----------------------------------

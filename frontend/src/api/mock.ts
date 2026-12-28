@@ -73,7 +73,9 @@ export function createMockApi(): YenkoPaApi {
     emergency_contact_phone_e164: "+233200000001", status: "APPROVED",
     rejection_reason: null, reviewed_at: new Date().toISOString(),
     created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
+    rating_average: null, rating_count: 0,
   };
+  const ratings = new Map<string, import("./types").RatingResponse>();
   const history: EarningsHistoryEntry[] = [
     { taskId: uuid(), reference: "YKP-SAMPLE1",
       completedAt: new Date(Date.now() - 2 * 3600e3).toISOString(),
@@ -605,6 +607,23 @@ export function createMockApi(): YenkoPaApi {
         updated_at: new Date().toISOString() } as any;
     },
     async uploadClaimEvidence() { await delay(80); return "sample/claim-evidence"; },
+    async getRating(taskId) { await delay(60); return ratings.get(taskId) ?? null; },
+    async rateDelivery(taskId, stars, comment) {
+      await delay(120);
+      const order = orders.find((o) => o.delivery_task_id === taskId);
+      if (!order || order.status !== "DELIVERED")
+        throw new ApiError(422, "A delivery can be rated once it is delivered");
+      const existing = ratings.get(taskId);
+      const rating: import("./types").RatingResponse = {
+        id: existing?.id ?? uuid(), task_id: taskId, order_id: order.id,
+        rider_id: "sample-rider", stars,
+        comment: comment?.trim() ? comment.trim() : null,
+        created_at: existing?.created_at ?? new Date().toISOString(),
+        rider_rating_average: stars, rider_rating_count: 1,
+      };
+      ratings.set(taskId, rating);
+      return { ...rating };
+    },
     async getTracking(token): Promise<RecipientTrackingResponse> {
       await delay(250);
       if (!token || token === "expired")

@@ -19,6 +19,9 @@ class TrackingRider(BaseModel):
     vehicle_type: str | None
     vehicle_colour: str | None
     vehicle_registration: str | None
+    # Sender ratings aggregate; average None until first rating.
+    rating_average: float | None = None
+    rating_count: int = 0
 
 
 class TrackingPosition(BaseModel):
