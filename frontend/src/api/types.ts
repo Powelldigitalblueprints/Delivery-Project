@@ -213,7 +213,7 @@ export interface RemittanceResponse {
   reference: string | null; outstanding_after_pesewas: number;
   created_at: string;
 }
-/** Frontend-only shape for today/week/per-job (mock SAMPLE; live gap). */
+/** Per-job earnings history (GET /riders/me/earnings/history). */
 export interface EarningsHistoryEntry {
   taskId: string; reference: string; completedAt: string;
   earningsPesewas: number; codCollectedPesewas: number;
@@ -271,7 +271,6 @@ export interface YenkoPaApi extends AdminApi {
   getEarnings(): Promise<RiderEarningsResponse>;
   recordRemittance(amountPesewas: number, method: "MOMO" | "CASH",
     reference: string | null): Promise<RemittanceResponse>;
-  /** GAP (live throws): no per-job earnings history endpoint yet. */
   getEarningsHistory(): Promise<EarningsHistoryEntry[]>;
   /** POST /uploads multipart proxy (PROOF_PHOTO) to private storage;
    *  returns storage_key. Fails closed if storage unconfigured. */

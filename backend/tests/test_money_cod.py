@@ -938,6 +938,9 @@ def test_webhook_and_rider_endpoints(db: Session, client):
     response = client.get("/api/v1/riders/me/earnings")
     assert response.status_code == 200, response.text
     assert response.json()["cod_on_probation"] is True
+    history = client.get("/api/v1/riders/me/earnings/history")
+    assert history.status_code == 200, history.text
+    assert history.json() == []  # no delivered jobs yet
     response = client.post(
         "/api/v1/riders/me/cod-remittance",
         json={"amount_pesewas": 100},
