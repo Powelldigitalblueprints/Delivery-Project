@@ -381,6 +381,37 @@ export function createMockApi(): YenkoPaApi {
     audit.unshift({ id: uuid(), at: new Date().toISOString(),
       actor: "admin (SAMPLE)", action, target, detail });
 
+  const makeQuote = (payload: CourierQuoteCreate): CourierQuoteResponse => {
+    const b = quoteBreakdown({
+      pickup: payload.pickup, dropoff: payload.dropoff,
+      paymentMethod: payload.payment_method,
+      deliveryFeePayer: payload.delivery_fee_payer ?? "RECIPIENT",
+      codAmountPesewas: payload.cod_amount_pesewas,
+      declaredValuePesewas: payload.package.declared_value_pesewas,
+      protectionSelected: payload.declared_value_protection,
+    });
+    const now = new Date();
+    const quote: CourierQuoteResponse = {
+      id: uuid(), status: "QUOTED", distance_m: b.distanceM,
+      straight_line_m: b.straightLineM, distance_source: "HAVERSINE_ROAD_FACTOR",
+      delivery_fee_pesewas: b.deliveryFeePesewas,
+      rider_earnings_estimate_pesewas: b.riderEarningsEstimatePesewas,
+      cod_amount_pesewas: b.codAmountPesewas, cod_fee_pesewas: b.codFeePesewas,
+      protection_selected: b.protectionSelected,
+      protection_fee_pesewas: b.protectionFeePesewas,
+      total_collectable_pesewas: b.totalCollectablePesewas, currency: "GHS",
+      payment_method: payload.payment_method,
+      delivery_fee_payer: payload.delivery_fee_payer ?? "RECIPIENT",
+      pricing_snapshot: { version: "aggressive-v1", mock: true },
+      quoted_at: now.toISOString(),
+      expires_at: new Date(now.getTime() + 600e3).toISOString(),
+      eta_min_minutes: b.etaMinMinutes, eta_max_minutes: b.etaMaxMinutes,
+      cod_momo_sender_fee_pesewas: b.codMomoSenderFeePesewas,
+    };
+    quotes.set(quote.id, { payload, quote });
+    return quote;
+  };
+
   return {
     mode: "mock",
     async updateProfileName() { await delay(); return {}; },
@@ -411,34 +442,7 @@ export function createMockApi(): YenkoPaApi {
         "money.reconcile", "money.payout", "money.refund"] }; },
     async createQuote(payload) {
       await delay();
-      const b = quoteBreakdown({
-        pickup: payload.pickup, dropoff: payload.dropoff,
-        paymentMethod: payload.payment_method,
-        deliveryFeePayer: payload.delivery_fee_payer ?? "RECIPIENT",
-        codAmountPesewas: payload.cod_amount_pesewas,
-        declaredValuePesewas: payload.package.declared_value_pesewas,
-        protectionSelected: payload.declared_value_protection,
-      });
-      const now = new Date();
-      const quote: CourierQuoteResponse = {
-        id: uuid(), status: "QUOTED", distance_m: b.distanceM,
-        straight_line_m: b.straightLineM, distance_source: "HAVERSINE_ROAD_FACTOR",
-        delivery_fee_pesewas: b.deliveryFeePesewas,
-        rider_earnings_estimate_pesewas: b.riderEarningsEstimatePesewas,
-        cod_amount_pesewas: b.codAmountPesewas, cod_fee_pesewas: b.codFeePesewas,
-        protection_selected: b.protectionSelected,
-        protection_fee_pesewas: b.protectionFeePesewas,
-        total_collectable_pesewas: b.totalCollectablePesewas, currency: "GHS",
-        payment_method: payload.payment_method,
-        delivery_fee_payer: payload.delivery_fee_payer ?? "RECIPIENT",
-        pricing_snapshot: { version: "aggressive-v1", mock: true },
-        quoted_at: now.toISOString(),
-        expires_at: new Date(now.getTime() + 600e3).toISOString(),
-        eta_min_minutes: b.etaMinMinutes, eta_max_minutes: b.etaMaxMinutes,
-        cod_momo_sender_fee_pesewas: b.codMomoSenderFeePesewas,
-      };
-      quotes.set(quote.id, { payload, quote });
-      return quote;
+      return makeQuote(payload);
     },
     async confirmOrder(quoteId) {
       await delay(500);
@@ -499,6 +503,69 @@ export function createMockApi(): YenkoPaApi {
       if (!merchant) throw new ApiError(404, "Merchant application not found");
       const b = mkBranch(payload.name, payload.address_line_1, payload.area, payload.city);
       branches.push(b); return b; },
+    async getMerchantSettlements() { await delay(150);
+      if (!merchant) throw new ApiError(404, "Merchant application not found");
+      /* SAMPLE: derived from delivered COD sample orders only. */
+      const items = orders
+        .filter((o) => o.status === "DELIVERED" && o.payment_method.startsWith("COD"))
+        .map((o) => ({
+          order_id: o.id, reference: o.reference,
+          method: o.payment_method === "COD_MOMO" ? "MOMO" : "CASH",
+          status: "RECORDED",
+          expected_goods_pesewas: o.cod_amount_pesewas,
+          expected_total_pesewas: o.total_collectable_pesewas,
+          collected_goods_pesewas: o.cod_amount_pesewas,
+          collected_total_pesewas: o.total_collectable_pesewas,
+          remitted_pesewas: 0, outstanding_pesewas: o.cod_amount_pesewas,
+          collected_at: o.created_at, remit_due_at: null,
+        }));
+      const sum = (k: keyof (typeof items)[number]) =>
+        items.reduce((t, i) => t + (i[k] as number), 0);
+      return { currency: "GHS", items, totals: { count: items.length,
+        expected_goods_pesewas: sum("expected_goods_pesewas"),
+        expected_total_pesewas: sum("expected_total_pesewas"),
+        collected_goods_pesewas: sum("collected_goods_pesewas"),
+        collected_total_pesewas: sum("collected_total_pesewas"),
+        remitted_pesewas: sum("remitted_pesewas"),
+        outstanding_pesewas: sum("outstanding_pesewas") } }; },
+    async getMerchantInvoices() { await delay(150);
+      if (!merchant) throw new ApiError(404, "Merchant application not found");
+      const items = orders.map((o) => ({
+        order_id: o.id, reference: o.reference, status: o.status,
+        payment_method: o.payment_method, payment_state: o.payment_state,
+        delivery_fee_pesewas: o.delivery_fee_pesewas,
+        protection_fee_pesewas: o.protection_fee_pesewas,
+        cod_fee_pesewas: o.cod_fee_pesewas,
+        total_fees_pesewas: o.delivery_fee_pesewas + o.protection_fee_pesewas
+          + o.cod_fee_pesewas,
+        created_at: o.created_at,
+      }));
+      const sum = (k: "delivery_fee_pesewas" | "protection_fee_pesewas"
+        | "cod_fee_pesewas" | "total_fees_pesewas") =>
+        items.reduce((t, i) => t + i[k], 0);
+      return { currency: "GHS", derived: true, items, totals: {
+        count: items.length,
+        delivery_fee_pesewas: sum("delivery_fee_pesewas"),
+        protection_fee_pesewas: sum("protection_fee_pesewas"),
+        cod_fee_pesewas: sum("cod_fee_pesewas"),
+        total_fees_pesewas: sum("total_fees_pesewas") } }; },
+    async createBulkQuotes(items) { await delay(250);
+      if (!merchant) throw new ApiError(404, "Merchant application not found");
+      if (merchant.status !== "APPROVED")
+        throw new ApiError(403, "Bulk quotes are available to approved merchants only");
+      if (items.length < 1 || items.length > 20)
+        throw new ApiError(422, "Send between 1 and 20 quote lines");
+      const results = items.map((payload, index) => {
+        const digits = payload.recipient_phone.replace(/\D/g, "");
+        if (digits.length < 9)
+          return { index, ok: false, quote: null, error_code: "INVALID_PHONE",
+            error_detail: "Enter a valid Ghana mobile number" };
+        return { index, ok: true, quote: makeQuote(payload),
+          error_code: null, error_detail: null };
+      });
+      const quoted = results.filter((r) => r.ok).length;
+      return { items: results, quoted_count: quoted,
+        failed_count: results.length - quoted }; },
     async reissueCodes(orderId) {
       await delay(200);
       const order = orders.find((o) => o.id === orderId) ?? orders[0];
