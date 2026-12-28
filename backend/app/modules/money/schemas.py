@@ -84,6 +84,14 @@ class RiderEarningsResponse(BaseModel):
     completed_deliveries: int
 
 
+class RiderEarningsHistoryEntry(BaseModel):
+    task_id: UUID
+    reference: str
+    completed_at: datetime
+    earnings_pesewas: int
+    cod_collected_pesewas: int
+
+
 class FeeChargeResponse(BaseModel):
     id: UUID
     kind: str

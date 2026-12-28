@@ -61,6 +61,7 @@ from app.modules.money.schemas import (
     RefundResponse,
     RemittanceCreate,
     RemittanceResponse,
+    RiderEarningsHistoryEntry,
     RiderEarningsResponse,
     WebhookEventResponse,
     WebhookResponse,
@@ -381,6 +382,55 @@ def get_my_earnings(
     rider = _owned_rider(db, current_user.id)
     summary = rider_earnings_summary(db, rider=rider, config=_config())
     return RiderEarningsResponse(**summary)
+
+
+@router.get(
+    "/riders/me/earnings/history",
+    response_model=list[RiderEarningsHistoryEntry],
+)
+def get_my_earnings_history(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[RiderEarningsHistoryEntry]:
+    """Per-job earnings from delivered tasks (quote snapshot share +
+    cash-COD fee rider share, mirroring _fee_split_lines) and COD
+    actually collected. Newest first, capped at 100."""
+    rider = _owned_rider(db, current_user.id)
+    config = _config()
+    rows = db.execute(
+        select(DeliveryTask, CourierOrder, CourierQuote)
+        .join(CourierOrder, CourierOrder.delivery_task_id == DeliveryTask.id)
+        .join(CourierQuote, CourierQuote.id == CourierOrder.quote_id)
+        .where(
+            DeliveryTask.assigned_rider_id == rider.id,
+            DeliveryTask.delivered_at.is_not(None),
+        )
+        .order_by(DeliveryTask.delivered_at.desc())
+        .limit(100)
+    ).all()
+    cod_by_task = {
+        c.task_id: c.collected_total_pesewas
+        for c in db.scalars(
+            select(CodCollection).where(CodCollection.rider_id == rider.id)
+        ).all()
+    }
+    entries = []
+    for task, order, quote in rows:
+        earnings = quote.rider_earnings_estimate_pesewas
+        if order.cod_fee_pesewas > 0:
+            earnings += min(
+                config.cod_fee_rider_share_pesewas, order.cod_fee_pesewas
+            )
+        entries.append(
+            RiderEarningsHistoryEntry(
+                task_id=task.id,
+                reference=order.reference,
+                completed_at=task.delivered_at,
+                earnings_pesewas=earnings,
+                cod_collected_pesewas=cod_by_task.get(task.id, 0),
+            )
+        )
+    return entries
 
 
 @router.post(

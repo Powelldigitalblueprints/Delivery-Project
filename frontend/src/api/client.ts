@@ -259,10 +259,12 @@ export function createLiveApi(baseUrl: string): YenkoPaApi {
         { amount_pesewas: amountPesewas, method, reference },
         { "Idempotency-Key": newIdempotencyKey() }),
     async getEarningsHistory() {
-      // Flagged gap, not faked: backend earnings is totals-only.
-      throw new ApiError(501,
-        "Per-job earnings history is not available from the backend yet.",
-        "EARNINGS_HISTORY_NOT_AVAILABLE");
+      const rows = await call<any[]>("/riders/me/earnings/history");
+      return rows.map((r) => ({
+        taskId: r.task_id, reference: r.reference,
+        completedAt: r.completed_at, earningsPesewas: r.earnings_pesewas,
+        codCollectedPesewas: r.cod_collected_pesewas,
+      }));
     },
     async uploadProofPhoto(file) {
       return uploadViaProxy(file, "PROOF_PHOTO");
