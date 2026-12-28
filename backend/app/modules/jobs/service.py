@@ -55,6 +55,7 @@ from app.modules.money.service import (
     settle_delivery_fee,
     void_open_intents,
 )
+from app.modules.push.service import notify_sender_delivered
 from app.modules.riders.models import RiderProfile
 
 
@@ -64,6 +65,8 @@ class JobConfig:
     wait_free_minutes: int = 5
     # Slice 7 money wiring; the API layer always sets this from settings.
     money: MoneyConfig | None = None
+    # Web Push enqueue gate: False (VAPID unset) = no outbox rows.
+    web_push_enabled: bool = False
 
     @classmethod
     def from_settings(cls, settings) -> "JobConfig":
@@ -71,6 +74,7 @@ class JobConfig:
             code_max_attempts=settings.job_code_max_attempts,
             wait_free_minutes=settings.courier_wait_free_minutes,
             money=MoneyConfig.from_settings(settings),
+            web_push_enabled=settings.web_push_enabled,
         )
 
 
@@ -547,6 +551,17 @@ def complete_delivery(
             to=phone,
             message=f"Project Delivery: package {ctx.order.reference} has been delivered.",
             encryption_key=sms_encryption_key,
+            now=now,
+        )
+    if config.web_push_enabled:
+        # Sender account only (recipient has no account/subscription);
+        # dedupe key + the _replay guard above keep this once-only.
+        notify_sender_delivered(
+            db,
+            sender_user_id=ctx.order.customer_user_id,
+            task_id=ctx.task.id,
+            reference=ctx.order.reference,
+            order_id=ctx.order.id,
             now=now,
         )
     db.flush()

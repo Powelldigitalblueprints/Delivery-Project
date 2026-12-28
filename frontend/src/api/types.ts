@@ -269,6 +269,15 @@ export interface MerchantBulkQuoteResponse {
 }
 
 /** The surface every page uses. Mock and live implementations both satisfy it. */
+export interface PushConfigResponse {
+  enabled: boolean;
+  public_key: string | null;
+}
+export interface PushSubscriptionPayload {
+  endpoint: string;
+  keys: { p256dh: string; auth: string };
+}
+
 export interface YenkoPaApi extends AdminApi {
   readonly mode: "mock" | "live";
   register(phone: string, password: string, fullName?: string): Promise<MessageResponse>;
@@ -341,6 +350,13 @@ export interface YenkoPaApi extends AdminApi {
   createPrepaidIntent(orderId: string): Promise<PaymentIntentResponse>;
   codMomoCheckout(taskId: string): Promise<CodMomoCheckoutResponse>;
   /* Merchant workspace: profile/branches, settlements, derived invoices, bulk quotes. */
+  /* Web Push opt-in (VAPID). Config is fail-closed: enabled=false
+   * until the backend VAPID env is set. */
+  getPushConfig(): Promise<PushConfigResponse>;
+  savePushSubscription(payload: PushSubscriptionPayload):
+    Promise<{ id: string; subscribed: boolean }>;
+  deletePushSubscription(endpoint: string):
+    Promise<{ subscribed: boolean; removed: boolean }>;
   getMerchant(): Promise<MerchantProfile>;
   applyAsMerchant(payload: MerchantApplication): Promise<MerchantProfile>;
   updateMerchant(payload: MerchantUpdate): Promise<MerchantProfile>;

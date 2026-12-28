@@ -5,6 +5,7 @@ import { canRateOrder, formatRatingAggregate, RATING_STARS } from "../lib/rating
 import { ghs } from "../lib/pricing";
 import { bucketCounts, orderBucket } from "../lib/customer";
 import { EmptyState, KpiCard, Skeleton, StatusBadge } from "../components/ui";
+import PushOptIn from "../components/PushOptIn";
 
 const STATUS_LABEL: Record<string, string> = {
   SEARCHING: "Finding rider", ASSIGNED: "Rider assigned",
@@ -103,6 +104,7 @@ export default function OrdersPage() {
     <main className="wrap">
       <h1>{displayName ? `Welcome, ${displayName.split(" ")[0]}` : "My orders"}</h1>
       <p className="hint">Your deliveries, payment state and live tracking in one place.</p>
+      <PushOptIn audience="sender" />
       {orders && <div className="grid three dashboard-kpis">
         <KpiCard label="Active" value={bucketCounts(orders).active} hint="Rider assigned or moving"/>
         <KpiCard label="Pending" value={bucketCounts(orders).pending} hint="Finding a rider"/>

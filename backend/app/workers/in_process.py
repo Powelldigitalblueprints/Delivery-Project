@@ -1,4 +1,4 @@
-"""Run the three background loops as threads inside the API process.
+"""Run the background loops as threads inside the API process.
 
 Free-pilot only (Abdul, 2026-12-24): Render's free plan has no worker
 or cron service, so dispatch sweep, SMS outbox and the Bachs
@@ -22,7 +22,12 @@ import threading
 from collections.abc import Callable
 
 from app.core.config import get_settings
-from app.workers import dispatch_worker, notification_worker, payment_reconciler_worker
+from app.workers import (
+    dispatch_worker,
+    notification_worker,
+    payment_reconciler_worker,
+    push_worker,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +53,14 @@ def _default_runners() -> dict[str, Runner]:
         logger.warning(
             "NOTIFICATION_ENCRYPTION_KEY unset: SMS outbox loop NOT started "
             "in-process; queued SMS will not send until it is configured."
+        )
+    if get_settings().web_push_enabled:
+        runners["push"] = lambda stop: push_worker.run_forever(stop_event=stop)
+    else:
+        logger.warning(
+            "VAPID env unset: Web Push loop NOT started in-process; "
+            "push notifications stay disabled until VAPID_PUBLIC_KEY, "
+            "VAPID_PRIVATE_KEY and VAPID_SUBJECT are configured."
         )
     return runners
 
