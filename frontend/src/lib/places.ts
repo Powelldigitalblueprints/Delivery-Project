@@ -17,14 +17,19 @@
  * Mock mode: NO network. Suggestions come from the preset pilot areas and
  * are labelled SAMPLE, mirroring sampleReverseLabel.
  *
- * Saved places: frontend-only, stored in this browser's localStorage and
- * labelled as such in the UI — they are NOT synced to the account. (The
- * backend has /customers/me/addresses, but no frontend client for it yet;
- * wiring that up is the follow-up that would make places follow the user
- * across devices.) The UI only offers saving to signed-in users.
+ * Saved places: synced to the account via the backend
+ * /customers/me/addresses endpoints when signed in, so they follow the
+ * user across devices. This browser's localStorage copy remains as an
+ * honest fallback: places saved before sync existed, saved while
+ * offline, or saved without the contact name/phone the backend schema
+ * requires stay device-only and are labelled as such until the user
+ * syncs them. Nothing is uploaded silently and nothing device-only is
+ * ever presented as synced. The UI only offers saving to signed-in
+ * users.
  */
 import { PRESET_PLACES } from "./geofence";
 import { isInGhana } from "./geo";
+import type { CustomerAddress, CustomerAddressCreate } from "../api/types";
 
 export const DEFAULT_NOMINATIM_SEARCH_URL =
   "https://nominatim.openstreetmap.org/search";
@@ -243,7 +248,7 @@ export function createAddressSearcher(
   };
 }
 
-/* ---------------- Saved places (this device only) ---------------- */
+/* ------------- Saved places (account-synced + device) ------------- */
 
 export interface SavedPlace {
   id: string;
@@ -255,6 +260,14 @@ export interface SavedPlace {
   longitude: number;
   landmark: string | null;
   createdAt: number;
+  /** "account" = stored on the backend and visible on other devices;
+   *  "device"/undefined = this browser's localStorage only. */
+  source?: "account" | "device";
+  /** Contact stored with the place. The backend address schema requires
+   *  a recipient name + phone, so a device place without them cannot
+   *  sync until the user supplies them (booking form sender fields). */
+  contactName?: string | null;
+  contactPhone?: string | null;
 }
 
 export type SavedPlaceInput = Omit<SavedPlace, "id" | "createdAt">;
@@ -280,6 +293,8 @@ const cleanInput = (input: SavedPlaceInput): SavedPlaceInput => ({
   latitude: input.latitude,
   longitude: input.longitude,
   landmark: input.landmark?.trim() ? input.landmark.trim() : null,
+  contactName: input.contactName?.trim() ? input.contactName.trim() : null,
+  contactPhone: input.contactPhone?.trim() ? input.contactPhone.trim() : null,
 });
 
 /**
@@ -325,6 +340,8 @@ export function parseSavedPlaces(raw: string | null): SavedPlace[] {
       latitude: Number(it.latitude),
       longitude: Number(it.longitude),
       landmark: typeof it.landmark === "string" ? it.landmark : null,
+      contactName: typeof it.contactName === "string" ? it.contactName : null,
+      contactPhone: typeof it.contactPhone === "string" ? it.contactPhone : null,
     };
     if (validateSavedPlaceInput(input)) continue;
     const id = typeof it.id === "string" && it.id ? it.id : null;
@@ -391,4 +408,106 @@ export function createSavedPlacesStore(
     add: (input) => persist(addSavedPlace(list(), input, makeId(), now())),
     remove: (id) => persist(removeSavedPlace(list(), id)),
   };
+}
+
+/* ---------------- Account sync mapping (pure) ---------------- */
+
+/** Backend row -> booking place, or null when it cannot be reused as
+ *  one (no pin, pin outside Ghana, blank address). Such rows are left
+ *  untouched on the account; they simply do not appear as places. */
+export function addressToSavedPlace(
+  address: CustomerAddress,
+): SavedPlace | null {
+  if (address.latitude == null || address.longitude == null) return null;
+  const input: SavedPlaceInput = {
+    label: address.label,
+    addressText: address.address_line_1,
+    area: address.area,
+    latitude: Number(address.latitude),
+    longitude: Number(address.longitude),
+    landmark: address.delivery_instructions,
+    contactName: address.recipient_name,
+    contactPhone: address.recipient_phone_e164,
+  };
+  if (validateSavedPlaceInput(input)) return null;
+  const createdAt = Date.parse(address.created_at);
+  return {
+    ...cleanInput(input),
+    id: address.id,
+    createdAt: Number.isFinite(createdAt) ? createdAt : 0,
+    source: "account",
+  };
+}
+
+export interface PlaceContact { name: string; phone: string }
+
+/** A place can sync only with the contact the backend schema requires.
+ *  Phone must already be normalised (+233…); callers normalise first. */
+export function hasSyncContact(
+  contact: PlaceContact | null | undefined,
+): contact is PlaceContact {
+  return Boolean(contact?.name.trim()
+    && /^\+233\d{9}$/.test(contact.phone.trim()));
+}
+
+/** Place + contact -> backend create/update payload. City/region are
+ *  the Accra pilot zone the booking flow operates in; the backend
+ *  requires both and the booking form does not collect them. */
+export function savedPlaceToAddressPayload(
+  input: SavedPlaceInput, contact: PlaceContact,
+): CustomerAddressCreate {
+  const clean = cleanInput(input);
+  return {
+    label: clean.label,
+    recipient_name: contact.name.trim(),
+    recipient_phone: contact.phone.trim(),
+    address_line_1: clean.addressText.slice(0, 240),
+    area: clean.area.slice(0, 120),
+    city: "Accra",
+    region: "Greater Accra",
+    country_code: "GH",
+    latitude: clean.latitude,
+    longitude: clean.longitude,
+    delivery_instructions: clean.landmark,
+  };
+}
+
+const placeKey = (p: SavedPlaceInput): string =>
+  `${p.label.trim().toLowerCase()}|${p.addressText.trim().toLowerCase()}`
+  + `|${p.latitude.toFixed(5)},${p.longitude.toFixed(5)}`;
+
+/**
+ * One list for the UI: account places first (newest first), then
+ * device-only places that are not already on the account (same name,
+ * address and pin). A device copy of a synced place is hidden, not
+ * deleted — deletion happens only after a confirmed sync of that
+ * place, or when the user deletes it.
+ */
+export function mergeSavedPlaces(
+  account: readonly SavedPlace[],
+  device: readonly SavedPlace[],
+): SavedPlace[] {
+  const synced = new Set(account.map(placeKey));
+  const deviceOnly = device
+    .filter((p) => !synced.has(placeKey(p)))
+    .map((p) => ({ ...p, source: "device" as const }));
+  return [...account, ...deviceOnly].slice(0, MAX_SAVED_PLACES);
+}
+
+/** Device places still needing upload (not already on the account). */
+export function devicePlacesToSync(
+  account: readonly SavedPlace[],
+  device: readonly SavedPlace[],
+): SavedPlace[] {
+  const synced = new Set(account.map(placeKey));
+  return device.filter((p) => !synced.has(placeKey(p)));
+}
+
+/** Account row a save should update instead of creating a duplicate:
+ *  same name, ignoring case (the replace semantics device saving had). */
+export function accountPlaceWithLabel(
+  account: readonly SavedPlace[], label: string,
+): SavedPlace | null {
+  const wanted = label.trim().toLowerCase();
+  return account.find((p) => p.label.toLowerCase() === wanted) ?? null;
 }

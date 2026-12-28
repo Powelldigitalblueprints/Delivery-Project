@@ -20,6 +20,30 @@ export interface UserResponse { id: string; phone_e164: string; email: string | 
   roles: string[]; permissions: string[] }
 export interface MessageResponse { message: string }
 
+/** Backend saved address (GET/POST/PATCH/DELETE /customers/me/addresses).
+ *  recipient_name/phone are required by the backend schema; latitude and
+ *  longitude are nullable there, so a row without a pin cannot be reused
+ *  as a booking place (lib/places drops it from the synced list). */
+export interface CustomerAddress {
+  id: string; user_id: string; label: string;
+  recipient_name: string; recipient_phone_e164: string;
+  address_line_1: string; address_line_2: string | null;
+  area: string; city: string; region: string; country_code: string;
+  postal_code: string | null;
+  latitude: number | null; longitude: number | null;
+  place_id: string | null; delivery_instructions: string | null;
+  is_default: boolean; created_at: string; updated_at: string;
+}
+export interface CustomerAddressCreate {
+  label: string; recipient_name: string; recipient_phone: string;
+  address_line_1: string; address_line_2?: string | null;
+  area: string; city: string; region: string; country_code?: string;
+  postal_code?: string | null;
+  latitude: number; longitude: number;
+  place_id?: string | null; delivery_instructions?: string | null;
+  is_default?: boolean;
+}
+
 export interface AddressSnapshot {
   address_text: string; area: string; city: string;
   landmark: string | null; ghana_post_gps: string | null;
@@ -290,6 +314,12 @@ export interface YenkoPaApi extends AdminApi {
   confirmPasswordReset(phone: string, code: string,
     newPassword: string): Promise<MessageResponse>;
   me(): Promise<UserResponse>;
+  /** Saved places synced to the account (/customers/me/addresses). */
+  listSavedAddresses(): Promise<CustomerAddress[]>;
+  createSavedAddress(payload: CustomerAddressCreate): Promise<CustomerAddress>;
+  updateSavedAddress(addressId: string,
+    payload: Partial<CustomerAddressCreate>): Promise<CustomerAddress>;
+  deleteSavedAddress(addressId: string): Promise<CustomerAddress>;
   updateProfileName(fullName: string): Promise<unknown>;
   createQuote(payload: CourierQuoteCreate): Promise<CourierQuoteResponse>;
   confirmOrder(quoteId: string, idempotencyKey: string): Promise<CourierOrderResponse>;

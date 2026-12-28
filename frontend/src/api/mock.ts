@@ -76,6 +76,9 @@ export function createMockApi(): YenkoPaApi {
     rating_average: null, rating_count: 0,
   };
   const ratings = new Map<string, import("./types").RatingResponse>();
+  // SAMPLE saved addresses: in-memory only, gone on reload. The UI
+  // labels mock mode as sample, so nothing here pretends to sync.
+  const savedAddresses = new Map<string, import("./types").CustomerAddress>();
   const history: EarningsHistoryEntry[] = [
     { taskId: uuid(), reference: "YKP-SAMPLE1",
       completedAt: new Date(Date.now() - 2 * 3600e3).toISOString(),
@@ -607,6 +610,51 @@ export function createMockApi(): YenkoPaApi {
         updated_at: new Date().toISOString() } as any;
     },
     async uploadClaimEvidence() { await delay(80); return "sample/claim-evidence"; },
+    async listSavedAddresses() {
+      await delay(60);
+      return [...savedAddresses.values()]
+        .sort((a, b) => b.created_at.localeCompare(a.created_at));
+    },
+    async createSavedAddress(payload) {
+      await delay(80);
+      const now = new Date().toISOString();
+      const row: import("./types").CustomerAddress = {
+        id: uuid(), user_id: "sample-user", label: payload.label,
+        recipient_name: payload.recipient_name,
+        recipient_phone_e164: payload.recipient_phone,
+        address_line_1: payload.address_line_1,
+        address_line_2: payload.address_line_2 ?? null,
+        area: payload.area, city: payload.city, region: payload.region,
+        country_code: payload.country_code ?? "GH",
+        postal_code: payload.postal_code ?? null,
+        latitude: payload.latitude, longitude: payload.longitude,
+        place_id: payload.place_id ?? null,
+        delivery_instructions: payload.delivery_instructions ?? null,
+        is_default: savedAddresses.size === 0,
+        created_at: now, updated_at: now,
+      };
+      savedAddresses.set(row.id, row);
+      return { ...row };
+    },
+    async updateSavedAddress(addressId, payload) {
+      await delay(80);
+      const row = savedAddresses.get(addressId);
+      if (!row) throw new ApiError(404, "Address not found");
+      const next = { ...row, ...payload,
+        recipient_phone_e164: payload.recipient_phone
+          ?? row.recipient_phone_e164,
+        updated_at: new Date().toISOString() };
+      delete (next as Record<string, unknown>).recipient_phone;
+      savedAddresses.set(addressId, next);
+      return { ...next };
+    },
+    async deleteSavedAddress(addressId) {
+      await delay(60);
+      const row = savedAddresses.get(addressId);
+      if (!row) throw new ApiError(404, "Address not found");
+      savedAddresses.delete(addressId);
+      return { ...row };
+    },
     async getRating(taskId) { await delay(60); return ratings.get(taskId) ?? null; },
     async rateDelivery(taskId, stars, comment) {
       await delay(120);
