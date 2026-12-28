@@ -1,6 +1,6 @@
 /**
- * Mock API — clearly separated sample mode (VITE_USE_MOCKS=true, the
- * dev/preview default). No network, no SMS, no payments, no secrets.
+ * Mock API — clearly separated sample mode (dev server +
+ * VITE_USE_MOCKS=true explicit opt-in only; fail-closed in production). No network, no SMS, no payments, no secrets.
  * Sample OTP is 123456. State lives in memory only and resets on reload.
  * Quote math is the real formula (lib/pricing), so numbers behave honestly.
  */

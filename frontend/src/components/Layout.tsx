@@ -4,6 +4,7 @@ import { api, API_MODE, ApiError, getAccessToken, setAccessToken } from "../api"
 import { AUTH_CHANGED_EVENT, formatAccountLabel, isSessionExpired } from "../lib/auth";
 import { bottomNav, visibleWorkspaces, workspaceForPath, WORKSPACE_HOME, WORKSPACE_LABEL, type Workspace } from "../lib/workspace";
 import { Icon } from "./ui";
+import { pageTitleForPath, TRUST_LINKS } from "../lib/trust";
 
 type AuthState =
   | { kind: "signed-out" }
@@ -36,6 +37,8 @@ export default function Layout() {
   }, []);
 
   useEffect(() => { void refresh(); }, [refresh, location.pathname]);
+  useEffect(() => { document.title = pageTitleForPath(location.pathname); },
+    [location.pathname]);
   useEffect(() => {
     const onChange = () => void refresh();
     window.addEventListener(AUTH_CHANGED_EVENT, onChange);
@@ -96,8 +99,11 @@ export default function Layout() {
           </NavLink>))}
       </nav>
       <footer className="footer">
-        YENKOPA · Accra pilot service area. Delivery availability and payment options
-        are confirmed during booking.
+        <nav className="footer-links" aria-label="Trust and legal">
+          {TRUST_LINKS.map((l) => <Link key={l.to} to={l.to}>{l.label}</Link>)}
+        </nav>
+        YENKOPA · Let&apos;s Get Moving. · Accra pilot service area. Delivery
+        availability and payment options are confirmed during booking.
       </footer>
     </>
   );

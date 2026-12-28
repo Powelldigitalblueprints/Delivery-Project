@@ -1,0 +1,10 @@
+User-agent: *
+Allow: /
+Disallow: /admin
+Disallow: /rider
+Disallow: /merchant
+Disallow: /orders
+Disallow: /auth
+Disallow: /t/
+
+Sitemap: https://yenkopa.com/sitemap.xml

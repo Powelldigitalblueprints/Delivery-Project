@@ -230,3 +230,14 @@ body{font-family:var(--yk-font)}
 .bottom-nav a:focus-visible,.workspace-bar a:focus-visible{outline:3px solid var(--yk-forest);outline-offset:2px}
 #main-content:focus{outline:none}
 @media(max-width:420px){.bottom-nav a{font-size:.68rem;padding-left:.1rem;padding-right:.1rem}}
+
+/* P1 PR-D trust pages + footer links */
+.footer-links{display:flex;gap:1.2rem;justify-content:center;flex-wrap:wrap;margin-bottom:.6rem}
+.footer-links a{min-height:48px;display:inline-flex;align-items:center}
+.trust-page h1{letter-spacing:-.03em;margin-bottom:.2rem}
+.trust-page .card h2{margin-top:1.2rem}
+.trust-page .card h2:first-child{margin-top:0}
+.trust-page li{margin:.35rem 0}
+.trust-nav{display:flex;gap:1.2rem;flex-wrap:wrap;margin-top:1.5rem}
+.trust-nav a{min-height:48px;display:inline-flex;align-items:center}
+.support-channels{list-style:none;padding:0}

@@ -24,8 +24,8 @@ npm run preview    # serve the build locally
 
 | Env | Meaning |
 |---|---|
-| `VITE_USE_MOCKS=true` (default dev/preview) | In-browser sample data. No network, SMS or payments. Quote math is the real formula. |
-| `VITE_USE_MOCKS=false` + `VITE_API_BASE_URL=https://…/api/v1` | Live FastAPI backend. Only point this at staging you intend to exercise. |
+| dev server + `VITE_USE_MOCKS=true` (explicit opt-in) | In-browser sample data. No network, SMS or payments. Quote math is the real formula. |
+| anything else (production build, var missing/other) + `VITE_API_BASE_URL=https://…/api/v1` | Live FastAPI backend (fail-closed: production can never ship mocks). Only point this at staging you intend to exercise. |
 
 No secrets belong in this app or in `.env` files committed to the repo.
 
