@@ -4,3 +4,10 @@ dist/
 .env.local
 *.local
 *.tsbuildinfo
+# Android / Capacitor — generated project + secrets never committed
+android/
+ios/
+google-services.json
+*.keystore
+*.jks
+keystore.properties
