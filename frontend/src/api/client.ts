@@ -241,6 +241,8 @@ export function createLiveApi(baseUrl: string): YenkoPaApi {
     getTracking: (token) => call(`/track/${encodeURIComponent(token)}`),
     getSenderTracking: (orderId) =>
       call(`/courier/orders/${encodeURIComponent(orderId)}/tracking`),
+    revealRiderContact: (orderId) =>
+      post(`/courier/orders/${encodeURIComponent(orderId)}/rider-contact`, {}),
     setAvailability: (isOnline) =>
       call("/riders/me/availability", { method: "PUT", body: JSON.stringify({ is_online: isOnline }) }),
     listOffers: () => call("/riders/me/offers"),

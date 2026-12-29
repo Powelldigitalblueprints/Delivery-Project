@@ -31,8 +31,10 @@ from app.core.config import get_settings
 from app.core.database import get_db
 from app.modules.identity.dependencies import get_current_user, get_token_service
 from app.modules.identity.models import User
+from app.modules.storage import StorageProvider, get_storage_provider
 from app.modules.tracking.schemas import (
     RecipientTrackingResponse,
+    RiderContactResponse,
     SenderTrackingResponse,
     ShareLinkResponse,
 )
@@ -41,6 +43,7 @@ from app.modules.tracking.service import (
     TrackingError,
     recipient_tracking,
     resolve_share_token,
+    reveal_rider_contact,
     revoke_share_link_for_sender,
     rotate_share_link_for_sender,
     sender_tracking_for_order,
@@ -54,6 +57,12 @@ _bearer = HTTPBearer(auto_error=False)
 
 def _config() -> TrackingConfig:
     return TrackingConfig.from_settings(get_settings())
+
+
+def _storage() -> StorageProvider:
+    # Fail-closed when unconfigured: rider photo_url stays null and
+    # the card falls back to the initial avatar.
+    return get_storage_provider(get_settings())
 
 
 def _raise(error: TrackingError) -> HTTPException:
@@ -83,7 +92,7 @@ def get_shared_tracking(
     """Recipient polling fallback; no account needed, minimal data."""
     try:
         _link, ctx = resolve_share_token(db, token)
-        payload = recipient_tracking(db, ctx, config=_config())
+        payload = recipient_tracking(db, ctx, config=_config(), storage=_storage())
     except TrackingError as error:
         db.rollback()
         raise _raise(error) from error
@@ -101,10 +110,40 @@ def get_sender_tracking(
 ) -> SenderTrackingResponse:
     try:
         return sender_tracking_for_order(
-            db, order_id=order_id, sender=current_user, config=_config()
+            db,
+            order_id=order_id,
+            sender=current_user,
+            config=_config(),
+            storage=_storage(),
         )
     except TrackingError as error:
         raise _raise(error) from error
+
+
+@router.post(
+    "/courier/orders/{order_id}/rider-contact",
+    response_model=RiderContactResponse,
+)
+def reveal_rider_contact_for_order(
+    order_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> RiderContactResponse:
+    """Rider-card call reveal (D7): sender only, after assignment.
+
+    The ContactReveal audit row is committed before the number is
+    returned, so no reveal is ever unlogged. Before assignment and
+    after a terminal state this is 409; non-owners get 404.
+    """
+    try:
+        payload = reveal_rider_contact(
+            db, order_id=order_id, sender=current_user
+        )
+    except TrackingError as error:
+        db.rollback()
+        raise _raise(error) from error
+    db.commit()  # persist the reveal log before returning the number
+    return payload
 
 
 @router.post(
@@ -169,22 +208,34 @@ def _ws_payload(
         )
         if ctx.task.id != task_id:
             raise TrackingError("Tracking not found")
-        return recipient_tracking(db, ctx, config=config).model_dump(mode="json")
+        return recipient_tracking(
+            db, ctx, config=config, storage=_storage()
+        ).model_dump(mode="json")
     if viewer is None:
         raise TrackingError("Authentication required")
     return tracking_for_task_viewer(
-        db, task_id=task_id, viewer=viewer, config=config
+        db, task_id=task_id, viewer=viewer, config=config, storage=_storage()
     ).model_dump(mode="json")
 
 
 def _comparable(payload: dict) -> dict:
-    """Payload minus fields that change every poll (position age)."""
+    """Payload minus fields that change every poll.
+
+    Position age ticks every second and the rider photo presigned URL
+    is re-signed every poll; neither is a real tracking change.
+    """
     comparable = dict(payload)
     if comparable.get("position"):
         comparable["position"] = {
             key: value
             for key, value in comparable["position"].items()
             if key != "age_seconds"
+        }
+    if comparable.get("rider"):
+        comparable["rider"] = {
+            key: value
+            for key, value in comparable["rider"].items()
+            if key not in ("photo_url", "photo_url_expires_at")
         }
     return comparable
 

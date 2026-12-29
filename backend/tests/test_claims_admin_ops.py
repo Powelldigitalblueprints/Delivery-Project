@@ -968,7 +968,9 @@ def test_contact_reveal_audit_view(db: Session, client: TestClient) -> None:
 
 def test_claim_api_end_to_end(db: Session, client: TestClient) -> None:
     sender, result, task = _order(db)
-    _deliver(db, _rider(db), result, task)
+    # API claim uses the real clock; deliver now so the 3-business-day
+    # window is open regardless of when the suite runs (fixed NOW rotted).
+    _deliver(db, _rider(db), result, task, at=datetime.now(UTC))
     db.commit()
     _act_as(sender)
     response = client.post(
