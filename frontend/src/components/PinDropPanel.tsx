@@ -2,7 +2,8 @@
  * Booking pin-drop panel (F2): pickup/dropoff pins on the lazy Leaflet map,
  * pilot-zone in/out indicator, reverse-geocoded label (Nominatim in live
  * mode, SAMPLE label in mock mode — no network), route distance/fee strip
- * using the backend formula (haversine x 1.3, GH₵10 + GH₵2/km, min GH₵16),
+ * using the straight-line estimate (haversine x 1.3, GH₵10 + GH₵2/km,
+ * min GH₵16) — the exact quote may price on a routed road distance,
  * and "Use my location" with honest error states. Manual landmark and
  * GhanaPost fields stay in the form below — the pin never replaces them.
  */
@@ -134,10 +135,10 @@ export default function PinDropPanel(props: PinDropPanelProps) {
         </p>
       )}
       <div className="map-meta" aria-live="polite">
-        <span className="pill">Pickup → dropoff: {formatDistanceKm(props.distanceM)} by road (est.)</span>
+        <span className="pill">Pickup → dropoff: {formatDistanceKm(props.distanceM)} (straight-line estimate)</span>
         <span className="pill grey">Rider → pickup distance is known only after a rider is assigned</span>
         <span className="pill">Delivery fee {ghs(props.deliveryFeePesewas)}</span>
-        <span className="pill grey">ETA {props.etaMinMinutes}–{props.etaMaxMinutes} min</span>
+        <span className="pill grey">ETA {props.etaMinMinutes}–{props.etaMaxMinutes} min (straight-line estimate)</span>
         <span className={`pill ${pickupIn && dropoffIn ? "" : "amber"}`}>
           {pickupIn && dropoffIn ? "Both pins in pilot zone" : "A pin is outside the pilot zone"}
         </span>

@@ -115,6 +115,13 @@ services:
         sync: false
       - key: VAPID_SUBJECT
         sync: false
+      # Routing/ETA (D8): fail-closed off. Flip to osrm only on
+      # Abdul's explicit decision (public OSRM demo terms:
+      # non-commercial, <=1 req/s, no guarantees; docs/routing-eta.md).
+      - key: ROUTING_PROVIDER
+        value: none
+      - key: ROUTING_BASE_URL
+        value: https://router.project-osrm.org
       # Storage provider unchosen: presign endpoints fail closed 501.
       - key: STORAGE_PROVIDER
         value: none
