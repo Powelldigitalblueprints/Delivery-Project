@@ -1,9 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-  ACCRA_VIEWBOX, addSavedPlace, buildNominatimSearchUrl,
-  createAddressSearcher, createSavedPlacesStore, MAX_SAVED_PLACES,
+  ACCRA_VIEWBOX, accountPlaceWithLabel, addSavedPlace,
+  addressToSavedPlace, buildNominatimSearchUrl,
+  createAddressSearcher, createSavedPlacesStore, devicePlacesToSync,
+  hasSyncContact, MAX_SAVED_PLACES, mergeSavedPlaces,
   parseNominatimSearch, parseSavedPlaces, removeSavedPlace,
-  sampleAddressSuggestions, validateSavedPlaceInput,
+  sampleAddressSuggestions, savedPlaceToAddressPayload,
+  validateSavedPlaceInput,
   type SavedPlace, type SavedPlaceInput, type StorageLike,
 } from "../lib/places";
 
@@ -275,5 +278,70 @@ describe("saved places store (localStorage)", () => {
     const noStorage = createSavedPlacesStore(null, "test.key");
     expect(noStorage.list()).toEqual([]);
     expect(() => noStorage.add(HOME)).toThrow(/unavailable/);
+  });
+});
+
+describe("saved places account sync mapping", () => {
+  const row = {
+    id: "addr-1", user_id: "user-1", label: "Home",
+    recipient_name: "Ama Serwaa", recipient_phone_e164: "+233241234567",
+    address_line_1: "Oxford Street", address_line_2: null,
+    area: "Osu", city: "Accra", region: "Greater Accra",
+    country_code: "GH", postal_code: null,
+    latitude: 5.556, longitude: -0.182, place_id: null,
+    delivery_instructions: "Opposite the pharmacy",
+    is_default: true, created_at: "2026-12-28T10:00:00Z",
+    updated_at: "2026-12-28T10:00:00Z",
+  };
+
+  it("maps a backend address to an account place with its contact", () => {
+    expect(addressToSavedPlace(row)).toMatchObject({
+      id: "addr-1", label: "Home", addressText: "Oxford Street",
+      area: "Osu", landmark: "Opposite the pharmacy",
+      source: "account", contactName: "Ama Serwaa",
+      contactPhone: "+233241234567",
+    });
+  });
+
+  it("drops backend rows that cannot be reused as a place", () => {
+    expect(addressToSavedPlace({ ...row, latitude: null })).toBeNull();
+    expect(addressToSavedPlace(
+      { ...row, latitude: 51.5, longitude: -0.12 })).toBeNull();
+    expect(addressToSavedPlace(
+      { ...row, address_line_1: " " })).toBeNull();
+  });
+
+  it("builds the backend payload only with a real contact", () => {
+    const contact = { name: " Ama Serwaa ", phone: "+233241234567" };
+    expect(hasSyncContact(contact)).toBe(true);
+    expect(hasSyncContact({ name: "", phone: "+233241234567" })).toBe(false);
+    expect(hasSyncContact({ name: "Ama", phone: "0241234567" })).toBe(false);
+    expect(hasSyncContact(null)).toBe(false);
+    expect(savedPlaceToAddressPayload(HOME, contact)).toMatchObject({
+      label: "Home", recipient_name: "Ama Serwaa",
+      recipient_phone: "+233241234567",
+      address_line_1: "Oxford Street", area: "Osu",
+      city: "Accra", region: "Greater Accra", country_code: "GH",
+      latitude: 5.556, longitude: -0.182,
+      delivery_instructions: "Opposite the pharmacy",
+    });
+  });
+
+  it("merges account + device, hiding only true synced duplicates", () => {
+    const account = [addressToSavedPlace(row)!];
+    const deviceCopy: SavedPlace = { ...HOME, id: "dev-1", createdAt: 1 };
+    const deviceOnly: SavedPlace = { ...SHOP, id: "dev-2", createdAt: 2 };
+    const sameNameDifferentPlace: SavedPlace = {
+      ...HOME, id: "dev-3", createdAt: 3, addressText: "Other Street",
+    };
+    const merged = mergeSavedPlaces(
+      account, [deviceCopy, deviceOnly, sameNameDifferentPlace]);
+    expect(merged.map((p) => [p.id, p.source])).toEqual([
+      ["addr-1", "account"], ["dev-2", "device"], ["dev-3", "device"],
+    ]);
+    expect(devicePlacesToSync(account, [deviceCopy, deviceOnly])
+      .map((p) => p.id)).toEqual(["dev-2"]);
+    expect(accountPlaceWithLabel(account, " home ")?.id).toBe("addr-1");
+    expect(accountPlaceWithLabel(account, "Shop")).toBeNull();
   });
 });

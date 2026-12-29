@@ -328,6 +328,8 @@ export default function BookPage() {
         dropoff={{ addressText: d.dropoffAddress.trim() || d.dropoffArea,
           area: d.dropoffArea, latitude: d.dropoffLat, longitude: d.dropoffLng,
           landmark: d.dropoffLandmark.trim() || null }}
+        pickupContact={{ name: d.senderName, phone: d.senderPhone }}
+        dropoffContact={{ name: d.recipientName, phone: d.recipientPhone }}
         onUse={applyPlace} />}
 
       {step === 0 && <section className="card"><h2>Package</h2>

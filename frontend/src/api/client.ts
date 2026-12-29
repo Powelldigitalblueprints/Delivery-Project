@@ -188,6 +188,14 @@ export function createLiveApi(baseUrl: string): YenkoPaApi {
       post("/auth/password-reset/confirm",
         { phone, code, new_password: newPassword }),
     me: () => call("/auth/me"),
+    listSavedAddresses: () => call("/customers/me/addresses"),
+    createSavedAddress: (payload) => post("/customers/me/addresses", payload),
+    updateSavedAddress: (addressId, payload) =>
+      call(`/customers/me/addresses/${encodeURIComponent(addressId)}`,
+        { method: "PATCH", body: JSON.stringify(payload) }),
+    deleteSavedAddress: (addressId) =>
+      call(`/customers/me/addresses/${encodeURIComponent(addressId)}`,
+        { method: "DELETE" }),
     async createQuote(payload: CourierQuoteCreate) {
       const quote = await post<CourierQuoteResponse>("/courier/quotes", payload);
       // Backend quote has no ETA / COD-MoMo sender fee yet: estimate locally
