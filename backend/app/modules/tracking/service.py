@@ -15,11 +15,12 @@ Redis fan-out can replace the poll loop without changing the wire
 format when instance count justifies it. A plain GET polling fallback
 serves the identical payload.
 
-ETA is an estimate, labelled as such: straight-line distance from the
-rider's last reported position to the current target, times the
-configured road factor (D8, no routing provider yet), at a configured
-average speed. No ETA is served from a stale position — a wrong ETA
-is worse than none.
+ETA is an estimate, labelled by source: OSRM routed duration when
+routing is enabled (D8, app.modules.routing) and a route is
+available, otherwise straight-line distance from the rider's last
+reported position to the current target, times the configured road
+factor, at a configured average speed (STRAIGHT_LINE_ESTIMATE). No
+ETA is served from a stale position — a wrong ETA is worse than none.
 """
 
 import hashlib
@@ -45,6 +46,12 @@ from app.modules.identity.notifications import enqueue_sms
 from app.modules.jobs.comms import rider_rating_aggregate
 from app.modules.jobs.models import ContactReveal
 from app.modules.riders.models import RiderDocument, RiderProfile, RiderVehicle
+from app.modules.routing import (
+    SOURCE_OSRM_ROAD,
+    SOURCE_STRAIGHT_LINE,
+    RouteProvider,
+    route_provider_from_settings,
+)
 from app.modules.storage import StorageError, StorageProvider
 from app.modules.tracking.models import TrackingShareLink
 from app.modules.tracking.schemas import (
@@ -66,6 +73,9 @@ class TrackingConfig:
     road_factor: float = 1.3
     ws_poll_seconds: float = 5.0
     share_base_url: str | None = None
+    # Shared OSRM provider when ROUTING_PROVIDER=osrm, else None
+    # (labelled straight-line ETA). Tests inject a fake here.
+    route_provider: RouteProvider | None = None
 
     @classmethod
     def from_settings(cls, settings) -> "TrackingConfig":
@@ -76,6 +86,7 @@ class TrackingConfig:
             road_factor=settings.courier_road_factor,
             ws_poll_seconds=settings.tracking_ws_poll_seconds,
             share_base_url=settings.tracking_share_base_url,
+            route_provider=route_provider_from_settings(settings),
         )
 
 
@@ -406,11 +417,12 @@ def _eta(
     ctx: TrackingContext,
     position: TrackingPosition | None,
     config: TrackingConfig,
-) -> tuple[int | None, str | None]:
+) -> tuple[int | None, str | None, str | None, int | None]:
+    """(eta_minutes, eta_target, eta_source, eta_distance_m)."""
     status = DeliveryStatus(ctx.task.status)
     target = _ETA_TARGETS.get(status)
     if target is None or position is None or position.is_stale:
-        return None, target[0] if target else None
+        return None, target[0] if target else None, None, None
     label, which = target
     if which == "pickup":
         target_lat = float(ctx.quote.pickup_latitude)
@@ -418,14 +430,34 @@ def _eta(
     else:
         target_lat = float(ctx.quote.dropoff_latitude)
         target_lng = float(ctx.quote.dropoff_longitude)
+    if config.route_provider is not None:
+        routed = config.route_provider.route(
+            from_latitude=position.latitude,
+            from_longitude=position.longitude,
+            to_latitude=target_lat,
+            to_longitude=target_lng,
+        )
+        if routed is not None:
+            return (
+                max(1, math.ceil(routed.duration_seconds / 60)),
+                label,
+                SOURCE_OSRM_ROAD,
+                routed.distance_m,
+            )
+        # Routing unavailable/pacing spent: labelled fallback below.
     road_m = (
         _haversine_m(position.latitude, position.longitude, target_lat, target_lng)
         * config.road_factor
     )
     speed_m_per_min = config.eta_speed_kmh * 1000 / 60
     if speed_m_per_min <= 0:
-        return None, label
-    return max(1, math.ceil(road_m / speed_m_per_min)), label
+        return None, label, None, None
+    return (
+        max(1, math.ceil(road_m / speed_m_per_min)),
+        label,
+        SOURCE_STRAIGHT_LINE,
+        round(road_m),
+    )
 
 
 def _timeline(db: Session, task: DeliveryTask) -> list[TrackingTimelineEvent]:
@@ -457,7 +489,7 @@ def recipient_tracking(
     now = now or datetime.now(UTC)
     status = DeliveryStatus(ctx.task.status)
     position = _position_view(db, ctx.task, config, now)
-    eta_minutes, eta_target = _eta(ctx, position, config)
+    eta_minutes, eta_target, eta_source, eta_distance_m = _eta(ctx, position, config)
     return RecipientTrackingResponse(
         task_id=ctx.task.id,
         pickup=TrackingPoint(
@@ -477,6 +509,8 @@ def recipient_tracking(
         position=position,
         eta_minutes=eta_minutes,
         eta_target=eta_target,
+        eta_source=eta_source,
+        eta_distance_m=eta_distance_m,
         timeline=_timeline(db, ctx.task),
         delivered_at=_aware(ctx.task.delivered_at),
         updated_at=_aware(ctx.task.updated_at),

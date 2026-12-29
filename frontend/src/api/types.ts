@@ -42,12 +42,14 @@ export interface CourierQuoteCreate {
 export interface CourierQuoteResponse {
   id: string; status: string; distance_m: number; straight_line_m: number;
   distance_source: string; delivery_fee_pesewas: number;
+  /** Routed duration only; null on the straight-line fallback. */
+  eta_minutes?: number | null; eta_source?: string | null;
   rider_earnings_estimate_pesewas: number; cod_amount_pesewas: number;
   cod_fee_pesewas: number; protection_selected: boolean;
   protection_fee_pesewas: number; total_collectable_pesewas: number;
   currency: string; payment_method: string; delivery_fee_payer: string;
   pricing_snapshot: Record<string, unknown>; quoted_at: string; expires_at: string;
-  /** Frontend-only estimate: backend quote carries no ETA field yet. */
+  /** Mock-only local estimate range (labelled straight-line in UI). */
   eta_min_minutes?: number; eta_max_minutes?: number;
   /** Frontend-only: sender-borne 3.5% COD-MoMo fee (F-D4), not in totals. */
   cod_momo_sender_fee_pesewas?: number;
@@ -105,6 +107,7 @@ export interface RecipientTrackingResponse {
   position: { latitude: number; longitude: number; accuracy_m: number | null;
     recorded_at: string; age_seconds: number; is_stale: boolean } | null;
   eta_minutes: number | null; eta_target: string | null;
+  eta_source?: string | null; eta_distance_m?: number | null;
   timeline: Array<{ status: string; at: string }>;
   delivered_at: string | null; updated_at: string;
   /** Optional/future (see TrackingPoint note): not sent by backend yet. */

@@ -183,6 +183,7 @@ export function createMockApi(): YenkoPaApi {
         recorded_at: new Date(now - 2e3).toISOString(),
         age_seconds: 2, is_stale: false },
       eta_minutes: rider.etaMinutes, eta_target: "DROPOFF",
+      eta_source: "STRAIGHT_LINE_ESTIMATE", eta_distance_m: null,
       timeline,
       delivered_at: rider.isTerminal ? new Date(now - 5e3).toISOString() : null,
       updated_at: new Date(now).toISOString(),
@@ -411,6 +412,7 @@ export function createMockApi(): YenkoPaApi {
       pricing_snapshot: { version: "aggressive-v1", mock: true },
       quoted_at: now.toISOString(),
       expires_at: new Date(now.getTime() + 600e3).toISOString(),
+      eta_minutes: null, eta_source: null,
       eta_min_minutes: b.etaMinMinutes, eta_max_minutes: b.etaMaxMinutes,
       cod_momo_sender_fee_pesewas: b.codMomoSenderFeePesewas,
     };

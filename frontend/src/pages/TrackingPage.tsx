@@ -4,7 +4,8 @@ import {
   api, API_BASE_URL, API_MODE, type RecipientTrackingResponse,
 } from "../api";
 import {
-  etaRange, formatAge, isArriving, isStaleAge, positionAgeSeconds,
+  etaRange, etaSourceLabel, formatAge, isArriving, isRoutedSource,
+  isStaleAge, OSRM_ATTRIBUTION, positionAgeSeconds,
 } from "../lib/geo";
 import { openTrackingSocket, trackingSocketUrl } from "../lib/trackingSocket";
 import { TRACKING_STAGES, trackingStageIndex } from "../lib/customer";
@@ -119,7 +120,7 @@ function TrackingScreen({ load, shareToken, audience, orderId }: {
     <main className="wrap">
       <div className="hero"><h1>{LABEL[data.status] ?? data.status}</h1>
         <p>{data.reference} · to {data.dropoff_area}, {data.dropoff_city}
-          {eta && <> · about {eta.minMinutes}–{eta.maxMinutes} min away</>}
+          {eta && <> · about {eta.minMinutes}–{eta.maxMinutes} min away ({etaSourceLabel(data.eta_source)})</>}
           {API_MODE === "mock" && <> · SAMPLE simulated rider</>}</p></div>
 
       {arriving && (
@@ -163,7 +164,7 @@ function TrackingScreen({ load, shareToken, audience, orderId }: {
           <span className="pill">P · Pickup</span>
           <span className="pill amber">D · Dropoff</span>
           <span className={`pill ${stale ? "grey" : ""}`}>R · Rider{stale ? " (delayed)" : ""}</span>
-          {eta && <span className="pill">ETA {eta.minMinutes}–{eta.maxMinutes} min</span>}
+          {eta && <span className="pill">ETA {eta.minMinutes}–{eta.maxMinutes} min · {etaSourceLabel(data.eta_source)}</span>}
           {data.position && (
             <span className="pill grey">Location updated {formatAge(age)}</span>
           )}
@@ -171,6 +172,8 @@ function TrackingScreen({ load, shareToken, audience, orderId }: {
             {wsLive ? "Live connection" : data.is_terminal ? "Final status" : "Updating automatically"}
           </span>
         </div>
+        {eta && isRoutedSource(data.eta_source) &&
+          <p className="hint">{OSRM_ATTRIBUTION}</p>}
       </section>
 
       {data.rider && (

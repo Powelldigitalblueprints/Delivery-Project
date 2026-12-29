@@ -84,11 +84,15 @@ class RecipientTrackingResponse(BaseModel):
     dropoff_city: str
     rider: TrackingRider | None
     position: TrackingPosition | None
-    # Straight-line x road-factor estimate at an assumed average speed
-    # (D8: no routing provider yet); null when it cannot be estimated
+    # Routed OSRM duration when routing is enabled and available
+    # (eta_source=OSRM_ROAD), else the straight-line x road-factor
+    # estimate at an assumed average speed, labelled
+    # STRAIGHT_LINE_ESTIMATE. Null when it cannot be estimated
     # honestly (no rider, no fresh-enough position, terminal).
     eta_minutes: int | None
     eta_target: str | None  # PICKUP | DROPOFF | RETURN_PICKUP
+    eta_source: str | None = None  # OSRM_ROAD | STRAIGHT_LINE_ESTIMATE
+    eta_distance_m: int | None = None
     timeline: list[TrackingTimelineEvent]
     delivered_at: datetime | None
     updated_at: datetime
