@@ -1125,11 +1125,15 @@ export function createMockApi(): YenkoPaApi {
     /* F5 Bachs SAMPLE — no network, no real checkout, no money. */
     /* Web Push SAMPLE: honestly not configured, never subscribes. */
     async getPushConfig() { await delay(20);
-      return { enabled: false, public_key: null }; },
+      return { enabled: false, public_key: null, fcm_enabled: false }; },
     async savePushSubscription() {
       throw new Error("Push notifications are not available in SAMPLE mode."); },
     async deletePushSubscription() { await delay(20);
       return { subscribed: false, removed: false }; },
+    async saveDeviceToken() {
+      throw new Error("Native push is not available in SAMPLE mode."); },
+    async deleteDeviceToken() { await delay(20);
+      return { registered: false, removed: false }; },
     async getPaymentConfig() { await delay(40);
       return { provider: "bachs", bachs_enabled: true,
         momo_available: true, cod_cash_available: true, bachs_fee_bps: 350 }; },

@@ -26,6 +26,10 @@ import { RIDER_TABS, riderNextAction, riderTabFromSearch, type RiderTab } from "
 import { EmptyState, KpiCard, Skeleton, StatusBadge } from "../components/ui";
 import { inferUploadMimeType } from "../lib/upload";
 import PushOptIn from "../components/PushOptIn";
+import NativeRiderOptIn from "../components/NativeRiderOptIn";
+import {
+  NATIVE_OPT_IN_STORAGE_KEY, isNativeApp, type NativeFix,
+} from "../lib/native";
 
 const MapView = lazy(() => import("../components/map/MapView"));
 
@@ -80,6 +84,11 @@ export default function RiderPage() {
   const [fixError, setFixError] = useState("");
   const [nowMs, setNowMs] = useState(Date.now());
   const [arrivedDropoffAt, setArrivedDropoffAt] = useState<number | null>(null);
+  // Native app only: rider opted in to FCM alerts + background GPS.
+  const [nativeOptedIn, setNativeOptedIn] = useState(
+    () => isNativeApp()
+      && localStorage.getItem(NATIVE_OPT_IN_STORAGE_KEY) === "1");
+  const nativeLastPostRef = useRef(0);
   const offerIdRef = useRef<string | null>(null);
 
   const loadEarnings = useCallback(async () => {
@@ -193,6 +202,17 @@ export default function RiderPage() {
       return () => { stop = true; clearInterval(id);
         wake?.release().catch(() => {}); };
     }
+    if (isNativeApp() && nativeOptedIn) {
+      // Background watcher (NativeRiderOptIn) feeds fixes through
+      // handleNativeFix; only the manual-pin heartbeat runs here.
+      const manualBeat = setInterval(() => {
+        const pin = manualRef.current;
+        if (pin) maybePost({ ...pin, accuracyM: null,
+          at: Date.now(), source: "MANUAL" });
+      }, 5000);
+      return () => { stop = true; clearInterval(manualBeat);
+        wake?.release().catch(() => {}); };
+    }
     if (!navigator.geolocation) {
       setFixError("This device/browser has no GPS location — set your pin manually below.");
       return () => { stop = true; wake?.release().catch(() => {}); };
@@ -226,7 +246,35 @@ export default function RiderPage() {
     return () => { stop = true; clearInterval(manualBeat);
       navigator.geolocation.clearWatch(watchId);
       wake?.release().catch(() => {}); };
-  }, [online, job]);
+  }, [online, job, nativeOptedIn]);
+
+  /* Native background-GPS fixes: same validation, throttle and
+   * location endpoint as the web heartbeat. */
+  const handleNativeFix = useCallback((nativeFix: NativeFix) => {
+    if (manualRef.current) return; // manual pin wins while set
+    const candidate: RiderFix = {
+      latitude: nativeFix.latitude,
+      longitude: nativeFix.longitude,
+      accuracyM: nativeFix.accuracy !== null
+        ? Math.round(nativeFix.accuracy) : null,
+      at: Date.now(),
+      source: "GPS",
+    };
+    const verdict = assessFix(candidate);
+    if (!verdict.ok) {
+      setFixError(verdict.reason ?? "GPS fix rejected.");
+      return;
+    }
+    setFix(candidate);
+    const now = Date.now();
+    if (now - nativeLastPostRef.current < RIDER_RULES.heartbeatSeconds * 1000)
+      return;
+    nativeLastPostRef.current = now;
+    api.postLocation(candidate.latitude, candidate.longitude,
+      candidate.accuracyM)
+      .then(() => { setLastFixAt(candidate.at); setFixError(""); })
+      .catch((e) => setFixError(errMsg(e)));
+  }, []);
 
   /* Poll while waiting for sender return instruction */
   useEffect(() => {
@@ -329,7 +377,16 @@ export default function RiderPage() {
           hint={earnings ? `${earnings.completed_deliveries} completed` : undefined} />
       </div>
       {!profile && !noProfile && <Skeleton lines={2} />}
-      <PushOptIn audience="rider" />
+      {isNativeApp() ? (
+        <NativeRiderOptIn
+          active={Boolean(online || job)}
+          optedIn={nativeOptedIn}
+          onOptedInChange={setNativeOptedIn}
+          onFix={handleNativeFix}
+        />
+      ) : (
+        <PushOptIn audience="rider" />
+      )}
       </>}
       {(tab === "dashboard" || tab === "offers" || tab === "active") && (
       <section className="card">

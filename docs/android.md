@@ -36,14 +36,47 @@ foreground service with a visible notification — required by Android
 and by Play policy. Declare the location foreground-service type and
 complete Play's background-location declaration before submission.
 
-## FCM push — fail-closed
+## FCM push + background GPS — wired, fail-closed
 
-No `google-services.json` is committed (gitignored). Until Abdul
-creates the Firebase project for `com.yenkopa.app` and drops that file
-into `android/app/` locally, `registerNativePush()` reports
-`not-configured` and web push (VAPID) remains the live channel.
-Backend FCM sending + device-token storage are a follow-up slice;
-do not advertise Android push until a real device receives one.
+The rider workspace in the native app shows an opt-in card
+(`NativeRiderOptIn`, native-only; web keeps the VAPID card):
+turning it on registers the phone's FCM token with the backend
+(`PUT /push/device-tokens`) and, while the rider is online or on a
+job, runs the background-GPS foreground service, posting fixes to
+the existing rider location endpoint. Turning it off — or logging
+out — deletes the device token. Offer / assigned / delivered events
+queue FCM rows in the same push outbox (same transaction) as web
+push, and the push worker sends via FCM HTTP v1; `UNREGISTERED`
+tokens are pruned.
+
+Everything is fail-closed until Abdul completes the Firebase setup
+below: the card honestly reports "not switched on yet", token
+registration answers 503, no FCM rows are queued, and web push +
+SMS are unaffected. Do not advertise Android push until a real
+device receives one.
+
+### Firebase setup (Abdul, once)
+
+1. Firebase console → create project (e.g. `yenkopa`) → add Android
+   app with package name `com.yenkopa.app`.
+2. Download `google-services.json` and drop it into `android/app/`
+   on the build machine. It is gitignored — never commit it, never
+   send it in chat. Re-run `npm run android:sync` and rebuild.
+3. Firebase console → Project settings → Service accounts →
+   Generate new private key. This downloads a service-account JSON
+   — treat it as a password.
+4. In Render (YenkoPa API service → Environment), set:
+   - `FCM_PROJECT_ID` = the Firebase project id
+   - `FCM_SERVICE_ACCOUNT_JSON` = the full contents of that JSON
+     file, pasted by Abdul himself. Never in git, never in chat.
+   Both are declared `sync: false` in `render.yaml`. Redeploy.
+   A malformed JSON fails startup loudly (without echoing it);
+   leaving either unset keeps FCM disabled.
+5. Proof: install the rebuilt app on a real phone, sign in as a
+   rider, turn on offer alerts, go online from a second account
+   booking — the offer alert must arrive with the screen off, and
+   location must stay fresh (≤60s) while backgrounded. Only then
+   is Android push proven.
 
 ## Release checklist (not in this PR)
 

@@ -177,6 +177,20 @@ export function createLiveApi(baseUrl: string): YenkoPaApi {
       return tokens;
     },
     async logout() {
+      // Revoke this device's native push token first (key shared
+      // with lib/native.ts DEVICE_TOKEN_STORAGE_KEY), so offers stop
+      // reaching a signed-out phone. Best effort: logout proceeds
+      // even if the API is unreachable.
+      try {
+        const deviceToken = localStorage.getItem("yenkopa.device_token");
+        if (deviceToken) {
+          await call("/push/device-tokens", { method: "DELETE",
+            body: JSON.stringify({ token: deviceToken }) })
+            .catch(() => undefined);
+          localStorage.removeItem("yenkopa.device_token");
+          localStorage.removeItem("yenkopa.native_opt_in");
+        }
+      } catch { /* storage unavailable */ }
       // Revoke the server session (refresh token dies with it); local
       // tokens are cleared even if the request cannot reach the API.
       try { await post("/auth/logout", {}); }
@@ -220,6 +234,12 @@ export function createLiveApi(baseUrl: string): YenkoPaApi {
       call("/push/subscriptions", { method: "PUT", body: JSON.stringify(payload) }),
     deletePushSubscription: (endpoint) =>
       call("/push/subscriptions", { method: "DELETE", body: JSON.stringify({ endpoint }) }),
+    saveDeviceToken: (token, platform) =>
+      call("/push/device-tokens", { method: "PUT",
+        body: JSON.stringify({ token, platform }) }),
+    deleteDeviceToken: (token) =>
+      call("/push/device-tokens", { method: "DELETE",
+        body: JSON.stringify({ token }) }),
     getMerchant: () => call("/merchants/me"),
     applyAsMerchant: (payload) => post("/merchants", payload),
     updateMerchant: (payload) => call("/merchants/me", { method: "PATCH", body: JSON.stringify(payload) }),

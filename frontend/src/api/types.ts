@@ -316,6 +316,8 @@ export interface MerchantBulkQuoteResponse {
 export interface PushConfigResponse {
   enabled: boolean;
   public_key: string | null;
+  /* Native (FCM) channel configured on the backend. */
+  fcm_enabled?: boolean;
 }
 export interface PushSubscriptionPayload {
   endpoint: string;
@@ -411,6 +413,12 @@ export interface YenkoPaApi extends AdminApi {
     Promise<{ id: string; subscribed: boolean }>;
   deletePushSubscription(endpoint: string):
     Promise<{ subscribed: boolean; removed: boolean }>;
+  /* Native app (FCM) device token. Register is fail-closed 503
+     until the backend FCM env is set; delete always works. */
+  saveDeviceToken(token: string, platform: "android" | "ios"):
+    Promise<{ id: string; registered: boolean }>;
+  deleteDeviceToken(token: string):
+    Promise<{ registered: boolean; removed: boolean }>;
   getMerchant(): Promise<MerchantProfile>;
   applyAsMerchant(payload: MerchantApplication): Promise<MerchantProfile>;
   updateMerchant(payload: MerchantUpdate): Promise<MerchantProfile>;

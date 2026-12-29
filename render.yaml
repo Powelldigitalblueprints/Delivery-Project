@@ -116,6 +116,13 @@ services:
         sync: false
       - key: VAPID_SUBJECT
         sync: false
+      # --- Native push (FCM): both unset = disabled (fail-closed).
+      # Abdul creates the Firebase project himself and pastes the
+      # service-account JSON here; see docs/android.md. Never git/chat.
+      - key: FCM_PROJECT_ID
+        sync: false
+      - key: FCM_SERVICE_ACCOUNT_JSON
+        sync: false
       # Routing/ETA (D8): fail-closed off. Flip to osrm only on
       # Abdul's explicit decision (public OSRM demo terms:
       # non-commercial, <=1 req/s, no guarantees; docs/routing-eta.md).

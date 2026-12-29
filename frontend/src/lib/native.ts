@@ -113,3 +113,42 @@ export async function registerNativePush(
     return { ok: false, reason: "not-configured" };
   }
 }
+
+/** localStorage keys for the native opt-in. The device-token key is
+ * also read by api/client.ts logout (revoke before session ends);
+ * keep the literal in sync. */
+export const DEVICE_TOKEN_STORAGE_KEY = "yenkopa.device_token";
+export const NATIVE_OPT_IN_STORAGE_KEY = "yenkopa.native_opt_in";
+
+export type NativeOptInState =
+  | "web"            // not the native app: render nothing
+  | "checking"
+  | "not-configured" // backend FCM env unset (fail-closed)
+  | "denied"         // notification permission refused
+  | "off"            // available, rider has not opted in
+  | "on"             // opted in, token registered with backend
+  | "error";
+
+/** Pure: derive the opt-in card state from observed facts. */
+export function deriveNativeOptInState(input: {
+  native: boolean;
+  fcmConfigured: boolean | null;
+  optedIn: boolean;
+  permissionDenied: boolean;
+}): NativeOptInState {
+  if (!input.native) return "web";
+  if (input.fcmConfigured === null) return "checking";
+  if (!input.fcmConfigured) return "not-configured";
+  if (input.permissionDenied) return "denied";
+  return input.optedIn ? "on" : "off";
+}
+
+/** Pure: background GPS runs only for an opted-in rider who is
+ * online or on an active job — never otherwise. */
+export function shouldRunBackgroundLocation(input: {
+  native: boolean;
+  optedIn: boolean;
+  active: boolean;
+}): boolean {
+  return input.native && input.optedIn && input.active;
+}

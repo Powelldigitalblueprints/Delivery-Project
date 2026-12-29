@@ -1,10 +1,12 @@
-"""Long-running Web Push outbox worker entry point.
+"""Long-running push outbox worker entry point (Web Push + FCM).
 
 DB-driven like the SMS/dispatch workers. Polls every second by
 default because rider offers expire in 25 seconds; a push that
 cannot be sent inside its TTL is expired, never sent late.
-Fail-closed: raises at startup when VAPID env is unset, so the
-in-process runner only starts this loop when configured.
+Fail-closed: raises at startup when neither VAPID nor FCM env is
+set, so the in-process runner only starts this loop when at least
+one channel is configured. Each channel's sender is built only
+when its own credentials exist.
 """
 
 import logging
@@ -13,6 +15,7 @@ import time
 
 from app.core.config import get_settings
 from app.core.database import get_session_factory
+from app.modules.push.fcm import HttpFcmSender, fcm_configured
 from app.modules.push.service import PyWebPushSender, deliver_one_push, push_configured
 
 logger = logging.getLogger(__name__)
@@ -32,17 +35,18 @@ def run_forever(
     if stop_event is not None and stop_event.is_set():
         return
     settings = get_settings()
-    if not push_configured(settings):
+    if not push_configured(settings) and not fcm_configured(settings):
         raise RuntimeError(
-            "VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY and VAPID_SUBJECT must "
+            "VAPID_* or FCM_PROJECT_ID + FCM_SERVICE_ACCOUNT_JSON must "
             "be configured for the push worker"
         )
-    sender = PyWebPushSender(settings)
+    sender = PyWebPushSender(settings) if push_configured(settings) else None
+    fcm_sender = HttpFcmSender(settings) if fcm_configured(settings) else None
     session_factory = get_session_factory()
     while stop_event is None or not stop_event.is_set():
         try:
             with session_factory() as db:
-                processed = deliver_one_push(db, sender=sender)
+                processed = deliver_one_push(db, sender=sender, fcm_sender=fcm_sender)
             if not processed:
                 _wait(poll_seconds, stop_event)
         except Exception:

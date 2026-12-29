@@ -340,7 +340,7 @@ def test_push_api_fail_closed_then_round_trip(
     )
     config = client.get("/api/v1/push/config")
     assert config.status_code == 200
-    assert config.json() == {"enabled": False, "public_key": None}
+    assert config.json() == {"enabled": False, "public_key": None, "fcm_enabled": False}
     refused = client.put("/api/v1/push/subscriptions", json=_payload())
     assert refused.status_code == 503
     assert refused.json()["detail"]["code"] == "PUSH_NOT_CONFIGURED"
@@ -353,7 +353,7 @@ def test_push_api_fail_closed_then_round_trip(
         vapid_subject="mailto:ops@example.com",
     )
     config = client.get("/api/v1/push/config")
-    assert config.json() == {"enabled": True, "public_key": public}
+    assert config.json() == {"enabled": True, "public_key": public, "fcm_enabled": False}
     created = client.put("/api/v1/push/subscriptions", json=_payload())
     assert created.status_code == 200
     assert created.json()["subscribed"] is True

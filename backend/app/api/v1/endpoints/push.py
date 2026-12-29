@@ -1,4 +1,4 @@
-"""Web Push opt-in endpoints (signed-in users only).
+"""Push opt-in endpoints: Web Push + native FCM (signed-in only).
 
 GET  /push/config         -> {enabled, public_key} for subscribe()
 PUT  /push/subscriptions  -> upsert this browser/device (idempotent)
@@ -15,7 +15,17 @@ from app.core.config import Settings, get_settings
 from app.core.database import get_db
 from app.modules.identity.dependencies import get_current_user
 from app.modules.identity.models import User
+from app.modules.push.fcm import (
+    FcmError,
+    delete_device_token,
+    fcm_configured,
+    upsert_device_token,
+)
 from app.modules.push.schemas import (
+    DeviceTokenCreate,
+    DeviceTokenDelete,
+    DeviceTokenDeleteResponse,
+    DeviceTokenResponse,
     PushConfigResponse,
     PushSubscriptionCreate,
     PushSubscriptionResponse,
@@ -53,6 +63,7 @@ def push_config(
     return PushConfigResponse(
         enabled=enabled,
         public_key=settings.vapid_public_key if enabled else None,
+        fcm_enabled=fcm_configured(settings),
     )
 
 
@@ -100,3 +111,50 @@ def unsubscribe(
     )
     db.commit()
     return PushUnsubscribeResponse(subscribed=False, removed=removed)
+
+
+@router.put("/device-tokens", response_model=DeviceTokenResponse)
+def register_device_token(
+    payload: DeviceTokenCreate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(_settings),
+) -> DeviceTokenResponse:
+    # Fail-closed: until Abdul sets the FCM env vars, native push is
+    # honestly not-configured and no token is stored.
+    if not fcm_configured(settings):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "FCM_NOT_CONFIGURED",
+                "detail": "Native push notifications are not configured yet",
+            },
+        )
+    try:
+        row = upsert_device_token(
+            db,
+            user_id=current_user.id,
+            token=payload.token,
+            platform=payload.platform,
+        )
+    except FcmError as error:
+        db.rollback()
+        raise HTTPException(
+            status_code=error.status_code,
+            detail={"code": error.code, "detail": str(error)},
+        ) from error
+    db.commit()
+    return DeviceTokenResponse(id=row.id, registered=True)
+
+
+@router.delete("/device-tokens", response_model=DeviceTokenDeleteResponse)
+def unregister_device_token(
+    payload: DeviceTokenDelete,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> DeviceTokenDeleteResponse:
+    # Allowed even when FCM is unconfigured: turning off (and logout
+    # revocation) must always work.
+    removed = delete_device_token(db, user_id=current_user.id, token=payload.token)
+    db.commit()
+    return DeviceTokenDeleteResponse(registered=False, removed=removed)

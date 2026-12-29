@@ -76,7 +76,7 @@ describe("mock push api", () => {
   it("reports push as not configured in SAMPLE mode", async () => {
     const api = createMockApi();
     expect(await api.getPushConfig()).toEqual(
-      { enabled: false, public_key: null });
+      { enabled: false, public_key: null, fcm_enabled: false });
     await expect(api.savePushSubscription({
       endpoint: "https://fcm.googleapis.com/wp/x",
       keys: { p256dh: "p", auth: "a" },

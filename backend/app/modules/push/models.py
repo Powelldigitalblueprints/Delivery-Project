@@ -30,6 +30,7 @@ from sqlalchemy.types import Uuid
 from app.core.database import Base
 
 PUSH_EVENT_TYPES = ("RIDER_OFFER", "RIDER_ASSIGNED", "DELIVERED")
+DEVICE_PLATFORMS = ("android", "ios")
 PUSH_OUTBOX_STATUSES = ("PENDING", "PROCESSING", "SENT", "FAILED", "EXPIRED")
 _EVENT_LIST = ", ".join(f"'{event}'" for event in PUSH_EVENT_TYPES)
 _STATUS_LIST = ", ".join(f"'{status}'" for status in PUSH_OUTBOX_STATUSES)
@@ -55,6 +56,43 @@ class PushSubscription(Base):
     p256dh: Mapped[str] = mapped_column(String(255), nullable=False)
     auth: Mapped[str] = mapped_column(String(255), nullable=False)
     user_agent: Mapped[str | None] = mapped_column(String(512))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(),
+        onupdate=func.now(),
+    )
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class DeviceToken(Base):
+    """One native-app device (FCM registration token) for one user.
+
+    Mirrors PushSubscription: the token is the device identity
+    (unique by sha256 hash), so a different user signing in on the
+    same phone reassigns the device instead of duplicating it.
+    Tokens are capability secrets: never log them.
+    """
+
+    __tablename__ = "device_tokens"
+    __table_args__ = (
+        CheckConstraint(
+            "platform IN ('android', 'ios')", name="ck_device_tokens_platform"
+        ),
+        Index("uq_device_tokens_token_hash", "token_hash", unique=True),
+        Index("ix_device_tokens_user", "user_id", "created_at"),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    user_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    platform: Mapped[str] = mapped_column(String(16), nullable=False)
+    token: Mapped[str] = mapped_column(Text, nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
@@ -92,6 +130,13 @@ class PushOutbox(Base):
     subscription_id: Mapped[UUID | None] = mapped_column(
         Uuid(as_uuid=True),
         ForeignKey("push_subscriptions.id", ondelete="SET NULL"),
+    )
+    # Native (FCM) rows set this instead of subscription_id; exactly
+    # one of the two is set on rows enqueued after migration 0017.
+    # SET NULL on token prune (UNREGISTERED) keeps the audit row.
+    device_token_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("device_tokens.id", ondelete="SET NULL"),
     )
     user_id: Mapped[UUID] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
