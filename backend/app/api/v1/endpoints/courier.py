@@ -26,6 +26,7 @@ from app.modules.courier.service import (
     create_quote,
     get_owned_order,
     list_owned_orders,
+    quote_eta,
     reissue_codes,
 )
 from app.modules.deliveries.models import DeliveryTask
@@ -33,6 +34,7 @@ from app.modules.dispatch.service import DispatchConfig, ensure_offer
 from app.modules.identity.dependencies import get_current_user
 from app.modules.identity.models import User
 from app.modules.money.config import MoneyConfig
+from app.modules.routing import distance_provider_from_settings
 from app.modules.tracking.service import TrackingConfig
 
 router = APIRouter(prefix="/courier", tags=["courier"])
@@ -46,12 +48,15 @@ def _raise(error: CourierError) -> HTTPException:
 
 
 def _quote_response(quote: CourierQuote) -> CourierQuoteResponse:
+    eta_minutes, eta_source = quote_eta(quote)
     return CourierQuoteResponse(
         id=quote.id,
         status=quote.status,
         distance_m=quote.distance_m,
         straight_line_m=quote.straight_line_m,
         distance_source=quote.distance_source,
+        eta_minutes=eta_minutes,
+        eta_source=eta_source,
         delivery_fee_pesewas=quote.delivery_fee_pesewas,
         rider_earnings_estimate_pesewas=quote.rider_earnings_estimate_pesewas,
         cod_amount_pesewas=quote.cod_amount_pesewas,
@@ -122,6 +127,11 @@ def create_courier_quote(
             customer=current_user,
             payload=payload,
             config=config,
+            # OSRM when ROUTING_PROVIDER=osrm, else the labelled
+            # straight-line fallback (fail-closed default).
+            distance_provider=distance_provider_from_settings(
+                settings, road_factor=config.road_factor
+            ),
             money_config=MoneyConfig.from_settings(settings),
         )
     except CourierError as error:

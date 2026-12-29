@@ -69,8 +69,8 @@ class Settings(BaseSettings):
     courier_wait_cap_pesewas: int = 800
     courier_rider_share_percent: int = 85
     courier_rider_minimum_pesewas: int = 1400
-    # Straight-line distance is multiplied by this road factor until a
-    # routing provider is chosen (decision D8).
+    # Straight-line distance is multiplied by this road factor on the
+    # labelled fallback (decision D8; routing below).
     courier_road_factor: float = 1.3
     courier_quote_ttl_seconds: int = 600
     # Pepper for hashing pickup codes / delivery PINs. Falls back to
@@ -103,7 +103,8 @@ class Settings(BaseSettings):
     # Tracking (slice 6, design §4): recipient share links expire and
     # can be revoked/rotated by the sender; live position is labelled
     # stale past the threshold and no ETA is served from stale fixes.
-    # ETA speed is an Accra-average assumption until D8 picks a router.
+    # ETA speed is the Accra-average assumption for the labelled
+    # straight-line fallback ETA; routed ETA uses OSRM duration (D8).
     tracking_share_link_ttl_hours: int = 72
     tracking_location_stale_seconds: int = 120
     tracking_eta_speed_kmh: float = 25.0
@@ -214,6 +215,23 @@ class Settings(BaseSettings):
     # base64url applicationServerKey; private key accepts base64url
     # raw scalar, base64 DER, or PEM (app.modules.push.keys). Subject
     # is the contact URI push services require: mailto: or https:.
+    # Routing / ETA (decision D8, pilot-minimal OSRM). FAIL-CLOSED:
+    # default "none" = no routing calls at all, quotes price on the
+    # labelled straight-line x road-factor estimate and tracking ETA
+    # is the labelled straight-line estimate. "osrm" enables the OSRM
+    # API at routing_base_url (public demo by default: reasonable
+    # non-commercial use, <=1 req/s, no guarantees, attribution
+    # required — see app.modules.routing / docs/routing-eta.md).
+    # Abdul flips this in the deployment environment himself; a
+    # self-hosted/commercial OSRM endpoint is the production path.
+    routing_provider: str = "none"  # none | osrm
+    routing_base_url: str = "https://router.project-osrm.org"
+    routing_timeout_seconds: float = 2.5
+    routing_cache_ttl_seconds: float = 300.0
+    # Pacing between outbound routing calls (public-demo ceiling is
+    # 1 req/s; lower only for a self-hosted endpoint).
+    routing_min_interval_seconds: float = 1.05
+
     vapid_public_key: str | None = None
     vapid_private_key: str | None = None
     vapid_subject: str | None = None
@@ -317,6 +335,49 @@ class Settings(BaseSettings):
     def validate_otp_cooldown(cls, value: int) -> int:
         if value < 0:
             raise ValueError("OTP cooldown cannot be negative")
+        return value
+
+    @field_validator("routing_provider")
+    @classmethod
+    def validate_routing_provider(cls, value: str) -> str:
+        value = value.strip().lower()
+        if value not in {"none", "osrm"}:
+            raise ValueError("ROUTING_PROVIDER must be 'none' or 'osrm'")
+        return value
+
+    @field_validator("routing_base_url")
+    @classmethod
+    def validate_routing_base_url(cls, value: str) -> str:
+        from urllib.parse import urlparse
+
+        value = value.strip().rstrip("/")
+        parsed = urlparse(value)
+        # Coordinates leave the process: https only, except a local
+        # self-hosted OSRM in development/test.
+        local = parsed.hostname in {"localhost", "127.0.0.1"}
+        if parsed.scheme != "https" and not (local and parsed.scheme == "http"):
+            raise ValueError("ROUTING_BASE_URL must be https:// (http://localhost only)")
+        if not parsed.hostname:
+            raise ValueError("ROUTING_BASE_URL must include a host")
+        return value
+
+    @field_validator(
+        "routing_timeout_seconds",
+        "routing_cache_ttl_seconds",
+        "routing_min_interval_seconds",
+    )
+    @classmethod
+    def validate_routing_numbers(cls, value: float, info) -> float:
+        bounds = {
+            "routing_timeout_seconds": (0.1, 10.0),
+            "routing_cache_ttl_seconds": (0.0, 3600.0),
+            "routing_min_interval_seconds": (0.0, 60.0),
+        }
+        low, high = bounds[info.field_name]
+        if not low <= value <= high:
+            raise ValueError(
+                f"{info.field_name.upper()} must be between {low} and {high}"
+            )
         return value
 
     @field_validator(

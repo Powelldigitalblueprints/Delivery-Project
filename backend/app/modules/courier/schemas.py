@@ -131,7 +131,13 @@ class CourierQuoteResponse(BaseModel):
     status: str
     distance_m: int
     straight_line_m: int
+    # OSRM_ROAD (routed) | HAVERSINE_ROAD_FACTOR (straight-line
+    # estimate). Clients must label the fallback as an estimate.
     distance_source: str
+    # Routed pickup->dropoff duration only (ceil minutes); null on
+    # the straight-line fallback — no ETA is invented from it.
+    eta_minutes: int | None = None
+    eta_source: str | None = None  # OSRM_ROAD when eta_minutes is set
     delivery_fee_pesewas: int
     rider_earnings_estimate_pesewas: int
     cod_amount_pesewas: int

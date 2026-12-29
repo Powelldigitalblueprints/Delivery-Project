@@ -4,10 +4,11 @@ All money is integer pesewas. Pricing values come from settings (config,
 not constants) and every quote snapshots the exact config it used, so a
 later config change never reprices an existing quote or order.
 
-Distance: the routing provider is still decision D8, so the default
-provider estimates road distance as straight-line (haversine) distance
-times a configurable road factor. A routing-backed provider can replace
-it behind the same interface without touching quote/confirm.
+Distance: decision D8 routing is pilot-minimal OSRM behind this same
+interface (app.modules.routing), fail-closed and disabled by default.
+The default provider estimates road distance as straight-line
+(haversine) distance times a configurable road factor, and remains
+the labelled fallback whenever routing is off or unavailable.
 """
 
 import math
@@ -110,9 +111,28 @@ def compute_wait_fee_pesewas(minutes_waited: int, config: PricingConfig) -> int:
 @dataclass(frozen=True)
 class DistanceEstimate:
     straight_line_m: int
-    distance_m: int  # road-approximate distance the fare is priced on
+    distance_m: int  # distance the fare is priced on
     road_factor: float
-    source: str
+    source: str  # OSRM_ROAD | HAVERSINE_ROAD_FACTOR
+    # Routed duration only. None on the straight-line fallback: no ETA
+    # is ever derived from an unrouted estimate at quote time.
+    duration_seconds: int | None = None
+
+
+def straight_line_m(
+    lat1: float, lng1: float, lat2: float, lng2: float
+) -> int:
+    """Haversine straight-line distance in metres."""
+    earth_radius_m = 6_371_000
+    phi1 = math.radians(lat1)
+    phi2 = math.radians(lat2)
+    delta_phi = math.radians(lat2 - lat1)
+    delta_lambda = math.radians(lng2 - lng1)
+    haversine = (
+        math.sin(delta_phi / 2) ** 2
+        + math.cos(phi1) * math.cos(phi2) * math.sin(delta_lambda / 2) ** 2
+    )
+    return round(2 * earth_radius_m * math.asin(min(1.0, math.sqrt(haversine))))
 
 
 class DistanceProvider(Protocol):
@@ -128,7 +148,7 @@ class DistanceProvider(Protocol):
 
 
 class HaversineRoadFactorProvider:
-    """Straight-line distance x road factor, until D8 picks a router."""
+    """Straight-line distance x road factor (labelled fallback)."""
 
     def __init__(self, road_factor: float) -> None:
         if road_factor < 1:
@@ -143,21 +163,12 @@ class HaversineRoadFactorProvider:
         dropoff_latitude: float,
         dropoff_longitude: float,
     ) -> DistanceEstimate:
-        earth_radius_m = 6_371_000
-        phi1 = math.radians(pickup_latitude)
-        phi2 = math.radians(dropoff_latitude)
-        delta_phi = math.radians(dropoff_latitude - pickup_latitude)
-        delta_lambda = math.radians(dropoff_longitude - pickup_longitude)
-        haversine = (
-            math.sin(delta_phi / 2) ** 2
-            + math.cos(phi1) * math.cos(phi2) * math.sin(delta_lambda / 2) ** 2
-        )
-        straight_line_m = round(
-            2 * earth_radius_m * math.asin(min(1.0, math.sqrt(haversine)))
+        straight = straight_line_m(
+            pickup_latitude, pickup_longitude, dropoff_latitude, dropoff_longitude
         )
         return DistanceEstimate(
-            straight_line_m=straight_line_m,
-            distance_m=round(straight_line_m * self.road_factor),
+            straight_line_m=straight,
+            distance_m=round(straight * self.road_factor),
             road_factor=self.road_factor,
             source="HAVERSINE_ROAD_FACTOR",
         )

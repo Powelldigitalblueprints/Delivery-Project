@@ -206,3 +206,22 @@ export function nearestPresetArea(p: LatLng):
   }
   return { area: best.area, distanceM: Math.round(bestM) };
 }
+
+/** Honest source labels for distance/ETA (D8 routing). A routed value
+ *  and a straight-line estimate must never read the same. */
+export const OSRM_ATTRIBUTION = "Route © OpenStreetMap contributors, via OSRM";
+
+export function distanceSourceLabel(source: string | null | undefined): string {
+  if (source === "OSRM_ROAD") return "road route";
+  if (source === "HAVERSINE_ROAD_FACTOR") return "straight-line estimate";
+  return "estimate";
+}
+
+export function etaSourceLabel(source: string | null | undefined): string {
+  if (source === "OSRM_ROAD") return "road-route ETA";
+  if (source === "STRAIGHT_LINE_ESTIMATE") return "straight-line ETA estimate";
+  return "ETA estimate";
+}
+
+export const isRoutedSource = (source: string | null | undefined): boolean =>
+  source === "OSRM_ROAD";

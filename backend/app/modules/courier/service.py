@@ -14,6 +14,7 @@ dispatched before capture. Quote-time D4/D9 caps use the settled
 2026-12-23 recommended-package config defaults.
 """
 
+import math
 import secrets
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -127,6 +128,21 @@ class ProtectionRequiresDeclaredValue(CourierError):
     status_code = 422
 
 
+def quote_eta(quote: CourierQuote) -> tuple[int | None, str | None]:
+    """(eta_minutes, eta_source) recorded on the quote at pricing time.
+
+    Only a routed duration produces an ETA; the straight-line
+    fallback returns (None, None) so no client can present an
+    invented ETA as routed. Read from the pricing snapshot, where
+    create_quote records the routing result alongside the fare inputs.
+    """
+    routing = (quote.pricing_snapshot or {}).get("routing") or {}
+    duration = routing.get("duration_seconds")
+    if routing.get("source") != "OSRM_ROAD" or not isinstance(duration, (int, float)):
+        return None, None
+    return max(1, math.ceil(duration / 60)), "OSRM_ROAD"
+
+
 def _normalize_phone(value: str) -> str:
     try:
         return normalize_ghana_mobile_number(value)
@@ -233,7 +249,18 @@ def create_quote(
         straight_line_m=estimate.straight_line_m,
         distance_m=estimate.distance_m,
         distance_source=estimate.source,
-        pricing_snapshot=config.snapshot(),
+        # Fare inputs + routing result snapshot: source and routed
+        # duration (null on the straight-line fallback) stay auditable
+        # on the quote without a schema migration.
+        pricing_snapshot={
+            **config.snapshot(),
+            "routing": {
+                "source": estimate.source,
+                "straight_line_m": estimate.straight_line_m,
+                "distance_m": estimate.distance_m,
+                "duration_seconds": estimate.duration_seconds,
+            },
+        },
         delivery_fee_pesewas=delivery_fee,
         rider_earnings_estimate_pesewas=rider_earnings,
         cod_amount_pesewas=payload.cod_amount_pesewas,

@@ -11,7 +11,7 @@ from app.core.database import get_db
 from app.modules.courier.models import CourierOrder, CourierQuote
 from app.modules.courier.pricing import PricingConfig
 from app.modules.courier.schemas import CourierQuoteResponse
-from app.modules.courier.service import CourierError, create_quote
+from app.modules.courier.service import CourierError, create_quote, quote_eta
 from app.modules.identity.dependencies import get_current_user
 from app.modules.identity.models import User
 from app.modules.identity.phone_numbers import InvalidPhoneNumber, normalize_ghana_mobile_number
@@ -34,6 +34,7 @@ from app.modules.merchants.schemas import (
 )
 from app.modules.money.config import MoneyConfig
 from app.modules.money.models import CodCollection
+from app.modules.routing import distance_provider_from_settings
 
 router = APIRouter(prefix="/merchants", tags=["merchants"])
 
@@ -158,12 +159,15 @@ def create_my_branch(
 
 def _quote_response(quote: CourierQuote) -> CourierQuoteResponse:
     # Mirrors the courier endpoint's quote shape (same fields, same names).
+    eta_minutes, eta_source = quote_eta(quote)
     return CourierQuoteResponse(
         id=quote.id,
         status=quote.status,
         distance_m=quote.distance_m,
         straight_line_m=quote.straight_line_m,
         distance_source=quote.distance_source,
+        eta_minutes=eta_minutes,
+        eta_source=eta_source,
         delivery_fee_pesewas=quote.delivery_fee_pesewas,
         rider_earnings_estimate_pesewas=quote.rider_earnings_estimate_pesewas,
         cod_amount_pesewas=quote.cod_amount_pesewas,
@@ -330,6 +334,12 @@ def create_my_bulk_quotes(
                     customer=current_user,
                     payload=item,
                     config=config,
+                    # Shared provider: cache + 1 req/s pacing mean
+                    # bulk lines beyond the budget fall back to the
+                    # labelled straight-line estimate, never burst.
+                    distance_provider=distance_provider_from_settings(
+                        settings, road_factor=config.road_factor
+                    ),
                     money_config=money_config,
                 )
                 result = MerchantBulkQuoteItemResult(
