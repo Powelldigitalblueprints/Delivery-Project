@@ -87,11 +87,12 @@ services:
       - key: ARKESEL_SANDBOX
         value: "true"
       # --- Bachs (pilot on Powell account, separate YenkoPa access) ---
-      # Keep disabled until staging smoke tests pass, then flip both.
+      # Live since Bachs proof PD-MCZQFU (2026-12-27). Declared values must
+      # match live or blueprint sync resets payments to fake.
       - key: PAYMENT_PROVIDER
-        value: fake
+        value: bachs
       - key: BACHS_ENABLED
-        value: "false"
+        value: "true"
       - key: BACHS_API_KEY
         sync: false
       - key: BACHS_WEBHOOK_SECRET
