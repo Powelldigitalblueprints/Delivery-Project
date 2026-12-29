@@ -30,10 +30,12 @@ from app.modules.identity.notifications import (
     NotificationOutbox,
     decrypt_notification,
 )
-from app.modules.jobs.models import DeliveryRating
-from app.modules.riders.models import RiderProfile, RiderVehicle
+from app.modules.jobs.models import ContactReveal, DeliveryRating
+from app.modules.riders.models import RiderDocument, RiderProfile, RiderVehicle
+from app.modules.storage import PresignedDownload, StorageNotConfigured
 from app.modules.tracking.models import TrackingShareLink
 from app.modules.tracking.service import (
+    RiderContactNotAvailable,
     TrackingConfig,
     TrackingNotFound,
     hash_token,
@@ -42,6 +44,7 @@ from app.modules.tracking.service import (
     notify_rider_assigned,
     recipient_tracking,
     resolve_share_token,
+    reveal_rider_contact,
     revoke_share_link_for_sender,
     rotate_share_link_for_sender,
     sender_tracking_for_order,
@@ -73,6 +76,8 @@ def db() -> Generator[Session, None, None]:
         RiderAvailability.__table__,
         TrackingShareLink.__table__,
         DeliveryRating.__table__,
+        RiderDocument.__table__,
+        ContactReveal.__table__,
     ]
     Base.metadata.create_all(engine, tables=tables)
     session = sessionmaker(bind=engine, expire_on_commit=False)()
@@ -432,6 +437,7 @@ def test_websocket_share_token_snapshot_and_status_change(
     now = _api_now()
     sender, result, task = _order(db, now=now)
     rider = _rider(db)
+    db.commit()  # endpoint rollback on 409 must not undo the fixture
     client = _client(db, sender, monkeypatch)
     try:
         with client.websocket_connect(
@@ -461,5 +467,186 @@ def test_websocket_sender_auth_and_bad_token(db: Session, monkeypatch) -> None:
                 f"/api/v1/deliveries/{task.id}/track?share_token=bogus"
             ) as ws:
                 ws.receive_json()
+    finally:
+        app.dependency_overrides.clear()
+
+
+# --- Rider card: photo + rating + logged call reveal (D7) -------------------
+
+
+class _FakeStorage:
+    """Deterministic presign; records the keys it was asked to sign."""
+
+    def __init__(self) -> None:
+        self.signed: list[str] = []
+
+    def presign_download(self, *, storage_key: str) -> PresignedDownload:
+        self.signed.append(storage_key)
+        return PresignedDownload(
+            download_url=f"https://storage.example.test/{storage_key}?sig=test",
+            expires_at=NOW + timedelta(minutes=15),
+        )
+
+
+class _BrokenStorage:
+    def presign_download(self, *, storage_key: str) -> PresignedDownload:
+        raise StorageNotConfigured("storage not configured")
+
+
+def _photo(db: Session, rider: RiderProfile, *, status: str,
+           mime_type: str = "image/jpeg", key: str = "rider_document/photo.jpg",
+           at: datetime = NOW) -> None:
+    db.add(
+        RiderDocument(
+            id=uuid4(),
+            rider_id=rider.id,
+            document_type="PROFILE_PHOTO",
+            storage_key=key,
+            original_filename="photo.jpg",
+            mime_type=mime_type,
+            status=status,
+            created_at=at,
+        )
+    )
+    db.commit()
+
+
+def test_rider_card_photo_only_approved_image(db: Session) -> None:
+    sender, result, task = _order(db)
+    rider = _rider(db)
+    _link, ctx = resolve_share_token(db, result.tracking_token, now=NOW)
+    storage = _FakeStorage()
+
+    # Before assignment there is no rider card at all.
+    view = recipient_tracking(db, ctx, config=CONFIG, now=NOW, storage=storage)
+    assert view.rider is None and storage.signed == []
+
+    _assign(db, task, rider)
+    # No photo document yet: honest null, initial-avatar fallback.
+    view = recipient_tracking(db, ctx, config=CONFIG, now=NOW, storage=storage)
+    assert view.rider is not None and view.rider.photo_url is None
+
+    # Pending and PDF "photos" stay private.
+    _photo(db, rider, status="PENDING", key="rider_document/pending.jpg")
+    _photo(db, rider, status="APPROVED", mime_type="application/pdf",
+           key="rider_document/photo.pdf", at=NOW + timedelta(minutes=1))
+    view = recipient_tracking(db, ctx, config=CONFIG, now=NOW, storage=storage)
+    assert view.rider.photo_url is None and storage.signed == []
+
+    # Approved image: presigned URL in recipient + sender views, and
+    # the private storage key only ever reaches the signer.
+    _photo(db, rider, status="APPROVED", key="rider_document/approved.jpg",
+           at=NOW + timedelta(minutes=2))
+    view = recipient_tracking(db, ctx, config=CONFIG, now=NOW, storage=storage)
+    assert view.rider.photo_url == (
+        "https://storage.example.test/rider_document/approved.jpg?sig=test"
+    )
+    assert view.rider.photo_url_expires_at is not None
+    sender_view = sender_tracking_for_order(
+        db, order_id=result.order.id, sender=sender, config=CONFIG,
+        now=NOW, storage=storage,
+    )
+    assert sender_view.rider.photo_url == view.rider.photo_url
+
+    # Storage down/unconfigured degrades to no photo, never an error.
+    view = recipient_tracking(
+        db, ctx, config=CONFIG, now=NOW, storage=_BrokenStorage()
+    )
+    assert view.rider is not None and view.rider.photo_url is None
+    view = recipient_tracking(db, ctx, config=CONFIG, now=NOW)
+    assert view.rider.photo_url is None
+
+
+def test_rider_contact_reveal_after_assignment_logged(db: Session) -> None:
+    sender, result, task = _order(db)
+    rider = _rider(db)
+    db.commit()  # rollbacks below must not undo the rider fixture
+    rider_phone = db.get(User, rider.user_id).phone_e164
+
+    # Before assignment: 409, nothing logged, no number anywhere.
+    with pytest.raises(RiderContactNotAvailable):
+        reveal_rider_contact(db, order_id=result.order.id, sender=sender, now=NOW)
+    db.rollback()
+    assert db.scalars(select(ContactReveal)).all() == []
+
+    _assign(db, task, rider)
+    # Tracking payloads still never carry the rider's number.
+    _link, ctx = resolve_share_token(db, result.tracking_token, now=NOW)
+    assert rider_phone not in recipient_tracking(
+        db, ctx, config=CONFIG, now=NOW
+    ).model_dump_json()
+    assert rider_phone not in sender_tracking_for_order(
+        db, order_id=result.order.id, sender=sender, config=CONFIG, now=NOW
+    ).model_dump_json()
+
+    # Non-owner: generic 404, nothing logged.
+    with pytest.raises(TrackingNotFound):
+        reveal_rider_contact(
+            db, order_id=result.order.id, sender=_user(db), now=NOW
+        )
+    db.rollback()
+    assert db.scalars(select(ContactReveal)).all() == []
+
+    # Owner after assignment: number + exactly one audit row.
+    payload = reveal_rider_contact(
+        db, order_id=result.order.id, sender=sender, now=NOW
+    )
+    db.commit()
+    assert payload.phone_e164 == rider_phone
+    assert payload.rider_first_name == "Kojo"
+    reveals = db.scalars(select(ContactReveal)).all()
+    assert len(reveals) == 1
+    assert reveals[0].viewer_role == "SENDER"
+    assert reveals[0].viewer_user_id == sender.id
+    assert reveals[0].revealed_fields == "rider_phone"
+    assert reveals[0].task_id == task.id
+    assert reveals[0].order_id == result.order.id
+
+    # After a terminal state the number hides again.
+    for status in (
+        DeliveryStatus.ARRIVING_PICKUP,
+        DeliveryStatus.PICKED_UP,
+        DeliveryStatus.EN_ROUTE,
+        DeliveryStatus.ARRIVING_DROPOFF,
+        DeliveryStatus.DELIVERED,
+    ):
+        transition(
+            db, task, status, actor_type=ActorType.RIDER,
+            actor_user_id=rider.user_id, actor_rider_id=rider.id,
+            proof_type="PIN" if status is DeliveryStatus.DELIVERED else None,
+            now=NOW,
+        )
+    db.commit()
+    with pytest.raises(RiderContactNotAvailable):
+        reveal_rider_contact(db, order_id=result.order.id, sender=sender, now=NOW)
+    db.rollback()
+    assert len(db.scalars(select(ContactReveal)).all()) == 1
+
+
+def test_api_rider_contact_reveal(db: Session, monkeypatch) -> None:
+    now = _api_now()
+    sender, result, task = _order(db, now=now)
+    rider = _rider(db)
+    db.commit()  # endpoint rollback on 409 must not undo the fixture
+    client = _client(db, sender, monkeypatch)
+    try:
+        # Searching: 409 with the D7 code, no reveal row.
+        response = client.post(
+            f"/api/v1/courier/orders/{result.order.id}/rider-contact"
+        )
+        assert response.status_code == 409
+        assert response.json()["detail"]["code"] == "RIDER_CONTACT_NOT_AVAILABLE"
+        assert db.scalars(select(ContactReveal)).all() == []
+
+        _assign(db, task, rider, now=now)
+        response = client.post(
+            f"/api/v1/courier/orders/{result.order.id}/rider-contact"
+        )
+        assert response.status_code == 200
+        body = response.json()
+        assert body["phone_e164"] == db.get(User, rider.user_id).phone_e164
+        assert body["rider_first_name"] == "Kojo"
+        reveals = db.scalars(select(ContactReveal)).all()
+        assert len(reveals) == 1 and reveals[0].viewer_role == "SENDER"
     finally:
         app.dependency_overrides.clear()

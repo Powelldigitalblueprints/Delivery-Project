@@ -5,7 +5,13 @@ dropoff area/city, rider first name + vehicle, live position only
 while the delivery is active, and an ETA estimate. It never carries
 phone numbers, street addresses, pickup details, package contents or
 money. The sender view adds pickup/dropoff areas and proof type, but
-still no rider phone (D7 reveal stays in the job flow, logged).
+still no rider phone in the tracking payload: the rider-card call
+action is a separate sender-only reveal (D7 — after assignment only,
+every reveal logged) via ``RiderContactResponse``. The rider photo is
+the rider's APPROVED PROFILE_PHOTO document, served as a short-lived
+presigned URL from private storage, only while actively assigned;
+null when there is no approved photo or storage is unconfigured
+(clients fall back to the initial avatar — never a stock photo).
 """
 
 from datetime import datetime
@@ -22,6 +28,25 @@ class TrackingRider(BaseModel):
     # Sender ratings aggregate; average None until first rating.
     rating_average: float | None = None
     rating_count: int = 0
+    # Approved PROFILE_PHOTO as a short-lived presigned URL (private
+    # storage); None = no approved photo / storage unconfigured.
+    photo_url: str | None = None
+    photo_url_expires_at: datetime | None = None
+
+
+class RiderContactResponse(BaseModel):
+    """Logged D7 reveal of the assigned rider's phone to the sender.
+
+    Returned only by POST /courier/orders/{order_id}/rider-contact,
+    only while the rider is actively assigned, and only after the
+    ContactReveal audit row is written in the same transaction.
+    """
+
+    order_id: UUID
+    task_id: UUID
+    rider_first_name: str
+    phone_e164: str
+    revealed_at: datetime
 
 
 class TrackingPosition(BaseModel):

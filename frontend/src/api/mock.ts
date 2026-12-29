@@ -172,8 +172,12 @@ export function createMockApi(): YenkoPaApi {
     return {
       reference: orders[0]?.reference ?? "YKP-SAMPLE", status: rider.status,
       is_terminal: rider.isTerminal, dropoff_area: "Labadi", dropoff_city: "Accra",
+      // SAMPLE rider card: rating shown, no photo (initial fallback),
+      // and never a phone number in the tracking payload (D7).
       rider: { first_name: "Kwame", vehicle_type: "Motorcycle",
-        vehicle_colour: "Red", vehicle_registration: "GR-1234-26" },
+        vehicle_colour: "Red", vehicle_registration: "GR-1234-26",
+        rating_average: 4.8, rating_count: 23,
+        photo_url: null, photo_url_expires_at: null },
       position: { latitude: rider.position.latitude,
         longitude: rider.position.longitude, accuracy_m: 18,
         recorded_at: new Date(now - 2e3).toISOString(),
@@ -642,6 +646,21 @@ export function createMockApi(): YenkoPaApi {
         pickup_area: "Osu", pickup_city: "Accra",
         proof_type: null, share_link_expires_at: null,
       };
+    },
+    async revealRiderContact(orderId) {
+      await delay(120);
+      const order = orders.find((o) => o.id === orderId);
+      if (!order) throw new ApiError(404, "Order not found");
+      // D7 in SAMPLE too: only while a rider is actively assigned.
+      const active = ["ASSIGNED", "ARRIVING_PICKUP", "PICKED_UP", "EN_ROUTE",
+        "ARRIVING_DROPOFF", "UNABLE_TO_DELIVER", "RETURNING"];
+      if (!active.includes(order.status))
+        throw new ApiError(409,
+          "Your rider's number is available once a rider is assigned " +
+          "and until the delivery ends.", "RIDER_CONTACT_NOT_AVAILABLE");
+      return { order_id: order.id, task_id: order.delivery_task_id,
+        rider_first_name: "Kwame", phone_e164: "+233200000099",
+        revealed_at: new Date().toISOString() };
     },
     async setAvailability(isOnline) {
       await delay(120); online = isOnline;

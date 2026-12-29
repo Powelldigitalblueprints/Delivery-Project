@@ -81,12 +81,29 @@ export interface CodeReissueResponse {
  *  Backend now sends task_id + pickup/dropoff points (F2 gap closed). */
 export interface TrackingPoint { latitude: number; longitude: number }
 
+/** Rider card data, only while actively assigned. photo_url is the
+ *  rider's APPROVED profile photo as a short-lived presigned URL from
+ *  private storage; null = no approved photo (initial-avatar
+ *  fallback). The rider's phone is NEVER in this payload — see
+ *  RiderContactResponse (D7 logged reveal, sender only). */
+export interface TrackingRider {
+  first_name: string; vehicle_type: string | null;
+  vehicle_colour: string | null; vehicle_registration: string | null;
+  rating_average?: number | null; rating_count?: number;
+  photo_url?: string | null; photo_url_expires_at?: string | null;
+}
+
+/** POST /courier/orders/{order_id}/rider-contact — sender only,
+ *  after assignment, every reveal logged server-side (D7). */
+export interface RiderContactResponse {
+  order_id: string; task_id: string; rider_first_name: string;
+  phone_e164: string; revealed_at: string;
+}
+
 export interface RecipientTrackingResponse {
   reference: string; status: string; is_terminal: boolean;
   dropoff_area: string; dropoff_city: string;
-  rider: { first_name: string; vehicle_type: string | null;
-    vehicle_colour: string | null; vehicle_registration: string | null;
-    rating_average?: number | null; rating_count?: number } | null;
+  rider: TrackingRider | null;
   position: { latitude: number; longitude: number; accuracy_m: number | null;
     recorded_at: string; age_seconds: number; is_stale: boolean } | null;
   eta_minutes: number | null; eta_target: string | null;
@@ -309,6 +326,10 @@ export interface YenkoPaApi extends AdminApi {
     comment?: string | null): Promise<RatingResponse>;
   getTracking(token: string): Promise<RecipientTrackingResponse>;
   getSenderTracking(orderId: string): Promise<SenderTrackingResponse>;
+  /** Reveal the assigned rider's phone for the call action (D7:
+   *  sender only, after assignment, logged). 409 before assignment
+   *  and after the delivery ends. */
+  revealRiderContact(orderId: string): Promise<RiderContactResponse>;
   setAvailability(isOnline: boolean): Promise<AvailabilityResponse>;
   listOffers(): Promise<OfferResponse[]>;
   respondToOffer(offerId: string, accept: boolean): Promise<OfferResponse>;
