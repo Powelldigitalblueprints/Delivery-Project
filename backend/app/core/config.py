@@ -5,7 +5,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    # hide_input_in_errors: settings hold secrets (FCM JSON, VAPID
+    # keys); a validation error must never echo them into logs.
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore", hide_input_in_errors=True)
 
     app_name: str = "Project Delivery API"
     app_env: str = "development"
@@ -235,6 +237,50 @@ class Settings(BaseSettings):
     vapid_public_key: str | None = None
     vapid_private_key: str | None = None
     vapid_subject: str | None = None
+
+    # FCM (Android native push), env-only, fail-closed: both unset =
+    # no device-token registration and no FCM sends; web push and SMS
+    # are unaffected. FCM_SERVICE_ACCOUNT_JSON is the full Firebase
+    # service-account JSON pasted into Render by Abdul himself —
+    # never in git/chat/logs. See docs/android.md.
+    fcm_project_id: str | None = None
+    fcm_service_account_json: str | None = None
+
+    @property
+    def fcm_enabled(self) -> bool:
+        return bool(self.fcm_project_id and self.fcm_service_account_json)
+
+    @field_validator("fcm_project_id", "fcm_service_account_json")
+    @classmethod
+    def _blank_fcm_is_unset(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        return value.strip()
+
+    @model_validator(mode="after")
+    def _validate_fcm(self) -> "Settings":
+        # Incomplete set stays disabled (fail-closed); a present but
+        # malformed service-account JSON fails loudly at startup
+        # rather than silently never sending. The JSON itself is
+        # never echoed in the error.
+        if self.fcm_service_account_json is not None:
+            import json
+
+            try:
+                parsed = json.loads(self.fcm_service_account_json)
+            except ValueError:
+                raise ValueError(
+                    "FCM_SERVICE_ACCOUNT_JSON is not valid JSON"
+                ) from None
+            if not isinstance(parsed, dict) or not all(
+                isinstance(parsed.get(k), str) and parsed[k]
+                for k in ("client_email", "private_key")
+            ):
+                raise ValueError(
+                    "FCM_SERVICE_ACCOUNT_JSON must be a Firebase "
+                    "service-account JSON with client_email and private_key"
+                )
+        return self
 
     @property
     def web_push_enabled(self) -> bool:

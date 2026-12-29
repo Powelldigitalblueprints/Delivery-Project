@@ -54,13 +54,13 @@ def _default_runners() -> dict[str, Runner]:
             "NOTIFICATION_ENCRYPTION_KEY unset: SMS outbox loop NOT started "
             "in-process; queued SMS will not send until it is configured."
         )
-    if get_settings().web_push_enabled:
+    if get_settings().web_push_enabled or get_settings().fcm_enabled:
         runners["push"] = lambda stop: push_worker.run_forever(stop_event=stop)
     else:
         logger.warning(
-            "VAPID env unset: Web Push loop NOT started in-process; "
-            "push notifications stay disabled until VAPID_PUBLIC_KEY, "
-            "VAPID_PRIVATE_KEY and VAPID_SUBJECT are configured."
+            "VAPID and FCM env unset: push loop NOT started in-process; "
+            "push notifications stay disabled until VAPID_* or "
+            "FCM_PROJECT_ID + FCM_SERVICE_ACCOUNT_JSON are configured."
         )
     return runners
 

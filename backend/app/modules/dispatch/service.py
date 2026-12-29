@@ -81,6 +81,8 @@ class DispatchConfig:
     # Web Push enqueue gate: False (VAPID unset) = no outbox rows and
     # no push-table access at all, so existing flows/tests are untouched.
     web_push_enabled: bool = False
+    # FCM enqueue gate: False (FCM env unset) = no FCM outbox rows.
+    fcm_enabled: bool = False
     # Slice 7 money/COD gating config (decision D9 (settled 2026-12-23) defaults).
     money: MoneyConfig = field(default_factory=MoneyConfig)
 
@@ -97,6 +99,7 @@ class DispatchConfig:
             sweep_batch_size=settings.dispatch_sweep_batch_size,
             reoffer_cooldown_seconds=settings.dispatch_reoffer_cooldown_seconds,
             web_push_enabled=settings.web_push_enabled,
+            fcm_enabled=settings.fcm_enabled,
             money=MoneyConfig.from_settings(settings),
         )
 
@@ -753,7 +756,7 @@ def ensure_offer(
     except IntegrityError:
         # A concurrent sweep won the one-live-offer race; use its offer.
         return _live_offer_for_task(db, task.id)
-    if config.web_push_enabled:
+    if config.web_push_enabled or config.fcm_enabled:
         # Same transaction as the offer row: a rolled-back offer never
         # pushes, a committed one is queued before the caller commits.
         # TTL = the offer's remaining life; never sent after expiry.
@@ -765,6 +768,8 @@ def ensure_offer(
                 offer_id=offer.id,
                 offer_expires_at=offer.expires_at,
                 now=now,
+                web=config.web_push_enabled,
+                fcm=config.fcm_enabled,
             )
     return offer
 
@@ -881,7 +886,7 @@ def accept_offer(
     notify_rider_assigned(
         db, task=task, rider=rider, sms_encryption_key=sms_encryption_key, now=now
     )
-    if config.web_push_enabled:
+    if config.web_push_enabled or config.fcm_enabled:
         order = _task_order(db, task)
         if order is not None:
             notify_sender_assigned(
@@ -891,6 +896,8 @@ def accept_offer(
                 reference=order.reference,
                 order_id=order.id,
                 now=now,
+                web=config.web_push_enabled,
+                fcm=config.fcm_enabled,
             )
     db.flush()
     db.refresh(offer)

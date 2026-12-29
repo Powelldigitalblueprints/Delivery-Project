@@ -67,6 +67,7 @@ class JobConfig:
     money: MoneyConfig | None = None
     # Web Push enqueue gate: False (VAPID unset) = no outbox rows.
     web_push_enabled: bool = False
+    fcm_enabled: bool = False
 
     @classmethod
     def from_settings(cls, settings) -> "JobConfig":
@@ -75,6 +76,7 @@ class JobConfig:
             wait_free_minutes=settings.courier_wait_free_minutes,
             money=MoneyConfig.from_settings(settings),
             web_push_enabled=settings.web_push_enabled,
+            fcm_enabled=settings.fcm_enabled,
         )
 
 
@@ -553,7 +555,7 @@ def complete_delivery(
             encryption_key=sms_encryption_key,
             now=now,
         )
-    if config.web_push_enabled:
+    if config.web_push_enabled or config.fcm_enabled:
         # Sender account only (recipient has no account/subscription);
         # dedupe key + the _replay guard above keep this once-only.
         notify_sender_delivered(
@@ -563,6 +565,8 @@ def complete_delivery(
             reference=ctx.order.reference,
             order_id=ctx.order.id,
             now=now,
+            web=config.web_push_enabled,
+            fcm=config.fcm_enabled,
         )
     db.flush()
     return ctx

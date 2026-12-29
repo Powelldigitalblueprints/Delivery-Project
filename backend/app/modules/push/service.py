@@ -22,8 +22,9 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.modules.push.fcm import FcmSendError
 from app.modules.push.keys import b64url_decode, normalise_private_key_for_pywebpush
-from app.modules.push.models import PushOutbox, PushSubscription
+from app.modules.push.models import DeviceToken, PushOutbox, PushSubscription
 
 # One user, many devices — but not unbounded (abuse / stale browsers).
 MAX_SUBSCRIPTIONS_PER_USER = 10
@@ -226,34 +227,58 @@ def enqueue_push_for_user(
     ttl_seconds: int,
     urgency: str = "normal",
     now: datetime | None = None,
+    web: bool = True,
+    fcm: bool = False,
 ) -> int:
     """Queue one push per subscribed device. Returns rows queued.
 
     Dedupe key makes replays (idempotent accept/complete, sweep
-    re-runs) queue at most one push per device per event.
+    re-runs) queue at most one push per device per event. ``web`` /
+    ``fcm`` are the caller's configured-channel gates: a channel
+    whose credentials are unset enqueues nothing and its table is
+    not even read, so unconfigured deploys behave exactly as before.
     """
     now = now or datetime.now(UTC)
-    subscriptions = db.scalars(
-        select(PushSubscription).where(PushSubscription.user_id == user_id)
-    ).all()
+    payload = json.dumps(
+        {
+            "title": title,
+            "body": body,
+            "url": url,
+            "tag": f"{event_type.lower()}-{entity_id}",
+            "event_type": event_type,
+        },
+        separators=(",", ":"),
+    )
+    targets: list[tuple[str, UUID]] = []
+    if web:
+        targets += [
+            ("web", row_id)
+            for row_id in db.scalars(
+                select(PushSubscription.id).where(
+                    PushSubscription.user_id == user_id
+                )
+            ).all()
+        ]
+    if fcm:
+        targets += [
+            ("fcm", row_id)
+            for row_id in db.scalars(
+                select(DeviceToken.id).where(DeviceToken.user_id == user_id)
+            ).all()
+        ]
     queued = 0
-    for subscription in subscriptions:
-        payload = json.dumps(
-            {
-                "title": title,
-                "body": body,
-                "url": url,
-                "tag": f"{event_type.lower()}-{entity_id}",
-                "event_type": event_type,
-            },
-            separators=(",", ":"),
-        )
+    for channel, device_id in targets:
         row = PushOutbox(
             id=uuid4(),
-            subscription_id=subscription.id,
+            subscription_id=device_id if channel == "web" else None,
+            device_token_id=device_id if channel == "fcm" else None,
             user_id=user_id,
             event_type=event_type,
-            dedupe_key=f"{event_type}:{entity_id}:{subscription.id}",
+            dedupe_key=(
+                f"{event_type}:{entity_id}:{device_id}"
+                if channel == "web"
+                else f"{event_type}:{entity_id}:fcm:{device_id}"
+            ),
             payload=payload,
             urgency=urgency,
             ttl_seconds=max(0, ttl_seconds),
@@ -280,6 +305,8 @@ def notify_rider_offer(
     offer_id: UUID,
     offer_expires_at: datetime,
     now: datetime | None = None,
+    web: bool = True,
+    fcm: bool = False,
 ) -> int:
     now = now or datetime.now(UTC)
     expires = offer_expires_at
@@ -299,6 +326,8 @@ def notify_rider_offer(
         ttl_seconds=ttl,
         urgency="high",
         now=now,
+        web=web,
+        fcm=fcm,
     )
 
 
@@ -310,6 +339,8 @@ def notify_sender_assigned(
     reference: str,
     order_id: UUID,
     now: datetime | None = None,
+    web: bool = True,
+    fcm: bool = False,
 ) -> int:
     return enqueue_push_for_user(
         db,
@@ -322,6 +353,8 @@ def notify_sender_assigned(
         ttl_seconds=4 * 3600,
         urgency="high",
         now=now,
+        web=web,
+        fcm=fcm,
     )
 
 
@@ -333,6 +366,8 @@ def notify_sender_delivered(
     reference: str,
     order_id: UUID,
     now: datetime | None = None,
+    web: bool = True,
+    fcm: bool = False,
 ) -> int:
     return enqueue_push_for_user(
         db,
@@ -345,6 +380,8 @@ def notify_sender_delivered(
         ttl_seconds=24 * 3600,
         urgency="normal",
         now=now,
+        web=web,
+        fcm=fcm,
     )
 
 
@@ -401,14 +438,57 @@ def _aware(value: datetime | None) -> datetime | None:
     return value
 
 
+def _fail_delivery(
+    db: Session,
+    item: PushOutbox,
+    *,
+    current: datetime,
+    error_label: str,
+    permanent: bool,
+    prune=None,
+) -> bool:
+    """Record one failed attempt: prune dead device, fail permanent
+    errors, otherwise back off until expiry. Always returns True
+    (the row was processed)."""
+    db.refresh(item)
+    item.attempts += 1
+    item.last_error = error_label[:500]
+    item.locked_at = None
+    item.updated_at = datetime.now(UTC)
+    if prune is not None:
+        item.status = "FAILED"
+        prune_id = prune.id
+        prune_model = type(prune)
+        db.commit()
+        stale = db.get(prune_model, prune_id)
+        if stale is not None:
+            db.delete(stale)
+            db.commit()
+        return True
+    if permanent or item.attempts >= item.max_attempts:
+        item.status = "FAILED"
+    else:
+        item.status = "PENDING"
+        backoff = min(3600, 30 * (2 ** (item.attempts - 1)))
+        item.available_at = current + timedelta(seconds=backoff)
+        if _aware(item.available_at) >= _aware(item.expires_at):
+            item.status = "EXPIRED"
+    db.commit()
+    return True
+
+
 def deliver_one_push(
     db: Session,
     *,
-    sender: PushSender,
+    sender: PushSender | None = None,
+    fcm_sender=None,
     now: datetime | None = None,
     stale_after_seconds: int = 300,
 ) -> bool:
-    """Claim and send one queued push. True when a row was processed."""
+    """Claim and send one queued push (web or FCM). True when a row
+    was processed. A row whose channel sender is None (credentials
+    removed after enqueue) fails closed as FAILED — never sent,
+    never crash-looping the worker."""
     current = _aware(now) or datetime.now(UTC)
     # Expired rows (e.g. an offer nobody could receive in time) are
     # closed, never sent late. synchronize_session="fetch": the
@@ -449,22 +529,83 @@ def deliver_one_push(
     item.updated_at = current
     db.commit()
 
+    remaining_ttl = max(
+        0, int((_aware(item.expires_at) - current).total_seconds())
+    )
+    ttl = min(item.ttl_seconds, remaining_ttl)
+
+    if item.device_token_id is not None:
+        device = db.get(DeviceToken, item.device_token_id)
+        if device is None:
+            return _fail_delivery(
+                db, item, current=current,
+                error_label="DeviceTokenGone", permanent=True,
+            )
+        if fcm_sender is None:
+            return _fail_delivery(
+                db, item, current=current,
+                error_label="FcmNotConfigured", permanent=True,
+            )
+        try:
+            payload = json.loads(item.payload)
+        except ValueError:
+            payload = {}
+        try:
+            fcm_sender.send(
+                token=device.token,
+                title=str(payload.get("title") or "YenkoPa"),
+                body=str(payload.get("body") or ""),
+                data={
+                    "url": str(payload.get("url") or "/"),
+                    "event_type": str(payload.get("event_type") or item.event_type),
+                    "tag": str(payload.get("tag") or ""),
+                },
+                ttl_seconds=ttl,
+                urgency=item.urgency,
+            )
+        except FcmSendError as exc:
+            label = (
+                f"FcmSendError:{exc.error_code or exc.status_code}"
+                if (exc.error_code or exc.status_code)
+                else "FcmSendError"
+            )
+            return _fail_delivery(
+                db, item, current=current, error_label=label,
+                permanent=exc.status_code in _PERMANENT_FAILURE_STATUSES
+                or exc.error_code in ("INVALID_ARGUMENT", "SENDER_ID_MISMATCH"),
+                prune=device if exc.unregistered else None,
+            )
+        except Exception as exc:  # sender bug must not kill the worker
+            return _fail_delivery(
+                db, item, current=current,
+                error_label=f"FcmSendError:{type(exc).__name__}",
+                permanent=False,
+            )
+        db.refresh(item)
+        item.status = "SENT"
+        item.sent_at = datetime.now(UTC)
+        item.locked_at = None
+        item.last_error = None
+        item.updated_at = item.sent_at
+        device.last_seen_at = item.sent_at
+        db.commit()
+        return True
+
     subscription = (
         db.get(PushSubscription, item.subscription_id)
         if item.subscription_id is not None
         else None
     )
     if subscription is None:
-        item.status = "FAILED"
-        item.last_error = "SubscriptionGone"
-        item.locked_at = None
-        item.updated_at = datetime.now(UTC)
-        db.commit()
-        return True
-
-    remaining_ttl = max(
-        0, int((_aware(item.expires_at) - current).total_seconds())
-    )
+        return _fail_delivery(
+            db, item, current=current,
+            error_label="SubscriptionGone", permanent=True,
+        )
+    if sender is None:
+        return _fail_delivery(
+            db, item, current=current,
+            error_label="PushNotConfigured", permanent=True,
+        )
     try:
         sender.send(
             subscription_info={
@@ -472,41 +613,21 @@ def deliver_one_push(
                 "keys": {"p256dh": subscription.p256dh, "auth": subscription.auth},
             },
             payload=item.payload,
-            ttl_seconds=min(item.ttl_seconds, remaining_ttl),
+            ttl_seconds=ttl,
             urgency=item.urgency,
             topic=hashlib.sha256(item.dedupe_key.encode("utf-8")).hexdigest()[:32],
         )
     except PushSendError as exc:
-        db.refresh(item)
-        item.attempts += 1
-        item.last_error = (
-            f"PushSendError:{exc.status_code}" if exc.status_code else "PushSendError"
-        )[:500]
-        item.locked_at = None
-        item.updated_at = datetime.now(UTC)
-        if exc.status_code in _GONE_STATUSES:
+        label = (
+            f"PushSendError:{exc.status_code}"
+            if exc.status_code else "PushSendError"
+        )
+        return _fail_delivery(
+            db, item, current=current, error_label=label,
+            permanent=exc.status_code in _PERMANENT_FAILURE_STATUSES,
             # Browser unsubscribed / endpoint dead: prune the device.
-            item.status = "FAILED"
-            gone_id = subscription.id
-            db.commit()
-            stale = db.get(PushSubscription, gone_id)
-            if stale is not None:
-                db.delete(stale)
-                db.commit()
-            return True
-        if (
-            exc.status_code in _PERMANENT_FAILURE_STATUSES
-            or item.attempts >= item.max_attempts
-        ):
-            item.status = "FAILED"
-        else:
-            item.status = "PENDING"
-            backoff = min(3600, 30 * (2 ** (item.attempts - 1)))
-            item.available_at = current + timedelta(seconds=backoff)
-            if _aware(item.available_at) >= _aware(item.expires_at):
-                item.status = "EXPIRED"
-        db.commit()
-        return True
+            prune=subscription if exc.status_code in _GONE_STATUSES else None,
+        )
 
     db.refresh(item)
     item.status = "SENT"
